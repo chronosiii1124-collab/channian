@@ -1,122 +1,41 @@
-# 馋念 · 城市觅食地图
+# 馋念 · 本地完整版
 
-把抖音里收藏的城市、店和菜，重新放回一张可以点的地图上。
+把抖音收藏里的探店视频放到城市地图上，把做饭视频留在「在家做」。首次安装从空收藏开始，使用者用自己的抖音账号扫码。无需部署网站或注册馋念账号。
 
-这是 **公开样例版**，包含 30 条脱敏样例数据，不包含完整收藏、账号凭据、本地采集器或抖音解析服务。
+## 把这句话发给 Codex 或能执行本机命令的 AI 助手
 
-**在线演示：** https://chronosiii1124-collab.github.io/channian/
+> 请在我的电脑上安装馋念本地完整版。仓库 https://github.com/chronosiii1124-collab/channian.git ，请明确克隆 local-install 分支，按 AGENTS.md 和 README.md 检查依赖，安装完整版及所需的官方抖音 CLI 与 Skill，启动后打开抖音连接页。我会自己扫码和决定何时同步。保留已有数据，不要上传、发布或配置开机启动。
 
-<p align="center">
-  <a href="https://chronosiii1124-collab.github.io/channian/">
-    <img src="docs/screenshots/map.jpg" width="900" alt="馋念地图首页">
-  </a>
-</p>
+[本地版分支](https://github.com/chronosiii1124-collab/channian/tree/local-install)包含前端、Python 服务、SQLite 存储、Apple Vision 源码和安装脚本。默认 main 分支仍是[静态演示](https://chronosiii1124-collab.github.io/channian/)，只有公开样例。
 
-## 它是什么
+## 自己安装
 
-- 进入先看到中国地图，点两次省份进入城市
-- 收藏的念想按城市/省份落点，点城市看该市封面
-- 支持“粘链接加入念想”：自动识别标题、城市、封面
-- 地点待定会集中到灵感页，支持滑动选省市或地图点选
-- 有批量选地点、批量清除、回收站
-- 五套视觉主题：玻璃、胶片、磨砂、米纸等
-- 详情页可导航、可手动改地点/地址
-- PWA、离线状态、封面骨架屏
+完整功能推荐 macOS。准备 Git、Python 3.11+、Node.js 22.12+（推荐 24，含 npm）、Google Chrome 和 Xcode 命令行工具（含 swiftc）。Mac 缺少编译工具时运行 `xcode-select --install` 并完成系统安装。安装器不要求管理员密码。其他系统可以尝试手动录入、浏览地图等基础功能，Apple Vision 自动筛选仅支持 macOS。
 
-## 截图
-
-| 地图 | 收藏 |
-|---|---|
-| ![地图](docs/screenshots/map.jpg) | ![收藏](docs/screenshots/collection.jpg) |
-
-| 灵感 / 地点待定 | 首次引导 |
-|---|---|
-| ![灵感](docs/screenshots/inspiration.jpg) | ![引导](docs/screenshots/onboarding.jpg) |
-
-| 城市热力 / 标签 | 文字版菜谱 |
-|---|---|
-| ![热力图](docs/screenshots/heatmap.jpg) | ![菜谱](docs/screenshots/recipe-steps.jpg) |
-
-## 功能明细
-
-- **地图优先**：全国 → 省 → 市，第一次点亮，第二次放大
-- **城市热力**：收藏越多的城市颜色越深、点越大；城市名直接显示
-- **省名简化**：地图只显示“浙江/新疆/内蒙古”这类短名，不再堆全称
-- **做饭视频**：详情页点“AI 生成文字版菜谱”，再进入带步骤勾选、食材、emoji 的文字版
-- **自动识别**：本地版支持粘贴抖音链接，自动取标题/城市/封面
-- **地点修正**：自动识别的城市或地址错了，详情页可“改地点”
-- **地点待定**：灵感页独立分组 + 小红标；支持单条/批量选地点
-- **清理**：批量清除、回收站、恢复、彻底删除
-- **搜索**：独立搜索结果页，带最近搜索和热门城市
-- **主题**：4 套质感主题，统一保证文字对比
-- **主题样式**：`src/styles.css`，主题变量和地图配色在 `src/themes.js`
-- **PWA**：`manifest.webmanifest` + Service Worker，可添加到主屏幕
-- **手机**：两列封面、底部 Dock、地图拖动/双指缩放
-
-## 技术栈
-
-- React 19 + Vite 7
-- ECharts 6 中国地图
-- Framer Motion
-- lucide-react
-- 本地优先：数据在 `public/data.sample.json`，用户新增/改地点/回收站写 localStorage
-
-## 菜谱分析说明
-
-详情页的“AI 生成文字版菜谱”是交互入口：点击后先显示分析状态，再把步骤、食材和提示展开，可以逐步勾选。
-
-当前公开演示内置了 5 道菜的示例分析结果（东北饭包、肉末豆角拌饭、椒盐虾仁、穷鬼拌面、新疆抓饭），用于展示交互和排版；正式接入视频转写/LLM 分析后，才能覆盖所有做饭视频。未内置的菜谱会提示需要接入分析服务。
-
-## 本地运行
-
-```bash
-npm install
-npm run dev:public
+```sh
+git clone --branch local-install --single-branch https://github.com/chronosiii1124-collab/channian.git channian-local
+cd channian-local
+python3 install.py --with-douyin
+python3 start.py --douyin
 ```
 
-如果你本地有完整 `public/data.json`，用 `npm run dev` 可以看完整版。
+- 安装器在项目内创建 .venv，安装锁定的前端依赖、构建网页，并在 Mac 上编译食物识别程序。已有的抖音 CLI 会被复用。缺少时从[官方安装指南](https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/douyin-open-cli-installation-guide.md)指定的 HTTPS 渠道下载安装器，由它安装 CLI 和配套 Skill。无需向馋念提供模型账号。只装基础版可以省去 `--with-douyin`。
+- 启动后打开[本机连接页](http://127.0.0.1:18775/?page=saved&connect=douyin)。点击「连接抖音」，用手机抖音扫码并确认，然后点击「我已扫码确认」。已有有效授权时会直接复用。点击「一键同步新收藏」才会读取收藏。也可从「收藏 → 加念想 → 抖音收藏」进入。
+- 同步先查看最近最多 5 页，逐条去重。文字不明确时抽取视频画面，证据不足或无法播放时留给你确认。请保持面板打开直到结束，待确认列表仅保留在当前面板。更早的收藏可继续翻页。中断后重新同步，已入库作品会跳过。新收藏排在最上方，打开详情再退出后清除红点。
+- 收藏访问取决于抖音账号、实际授权和接口可用性。请阅读[抖音 CLI 使用说明](https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/microapp/86028a46-aa98-44d8-96eb-7b6add11cbe9.html)。没有权限时可以粘贴链接或手工补录。项目不含他人的登录凭据，也不读取聊天记录。
 
-## 构建
+## 使用与维护
 
-完整本地版：
+- 下次运行 `python3 start.py`，Mac 也可双击「启动馋念.command」。启动器会复用已运行的服务。重启电脑后需重新启动。只在本机 127.0.0.1 上监听，默认端口 18775。界面加载失败时先重新启动并刷新，勿删除数据库。
+- 运行 `python3 start.py --no-open` 可只查看或启动服务，输出进程号和本地地址。Mac 上可在活动监视器核对并退出该服务进程。首次启动也可以运行 `python3 start.py --foreground` 在终端查看错误，用 Ctrl+C 停止。启动失败时先检查端口是否被占用。
+- 收藏库默认位于用户主目录的 `.channian/channian.db`。停止服务后备份数据库及同名 -wal、-shm 文件（如有）。切换账号不会自动隔离数据。不同使用者请使用不同的操作系统账号。更换本机数据目录时请同时切换端口，以隔离浏览器缓存。
+- 可选环境变量为 `CHANNIAN_PORT`、`CHANNIAN_DATA_DIR`、`CHANNIAN_CLI` 和 `CHANNIAN_CHROME`。后两项填写可执行文件的完整路径。更改后需重启后台。更新时先停止后台并备份，再在该分支运行 `git pull --ff-only` 和安装命令。不要覆盖自己修改过的文件。
+- 项目自测可在 Mac 上运行 `.venv/bin/python -m unittest -v test_local`。使用临时数据库与模拟授权，不会读取你的账号。
 
-```bash
-npm run build
-```
+## 数据边界
 
-公开样例版：
+收藏保存在本机 SQLite，浏览器保存偏好和部分缓存。抖音 CLI 自行管理登录态。二维码和授权信息请只在自己的设备上查看。访问抖音、加载封面、解析链接需要联网。扫码权限以手机授权页为准，可在抖音的授权管理中撤销。
 
-```bash
-npm run build:public
-```
+高德、DeepSeek 和视觉模型可选。直接点高德网页搜索无需密钥。配置高德 MCP 后会发送店名、城市等搜索信息，密钥保存在本机数据目录的 amap-mcp-key 文件中。配置分类或视觉模型后，标题、文案或抽取的图片等可能发往所选服务并产生费用。网页中填写的模型密钥仅留在服务进程中。不要提交私人数据目录、密钥、二维码、授权信息或导出的收藏。
 
-`build:public` 使用 `public/data.sample.json`，并在构建后删除 `dist-public/data.json`，避免把完整数据带进公开产物。GitHub Pages 由 `.github/workflows/pages.yml` 自动构建和部署。
-
-## 公开数据
-
-`public/data.sample.json`：
-
-- 30 条
-- 20 个不同城市
-- 10 条地点待定（其中 6 条非菜谱）
-- 6 条在家做
-- 来源：收藏 17 条、聊天分享 13 条
-- 已去掉 `date` 字段
-
-完整 261 条 `public/data.json` 只在本地使用，已在 `.gitignore` 中忽略。
-
-## 隐私
-
-样例数据不含手机号、邮箱、身份证号、Cookie、token 或账号密码；仍包含公开视频的标题、作者、封面 URL 和城市线索。第三方内容的版权归原作者，公开演示前请自行确认使用范围。
-
-## 部署
-
-仓库已配置 GitHub Pages：
-
-- `build:public` 生成静态产物
-- `scripts/prune-public.mjs` 删除完整 `data.json`
-- GitHub Actions 上传 `dist-public/` 并部署 Pages
-
-## License
-
-代码许可证暂未指定；添加许可证前请不要默认可以商用或再分发。
+![城市地图演示](docs/screenshots/map.jpg)

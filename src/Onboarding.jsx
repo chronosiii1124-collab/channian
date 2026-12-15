@@ -1,72 +1,45 @@
-import { useState } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowRight, Compass, Link2, ShieldCheck, X } from 'lucide-react';
+import { Compass } from 'lucide-react';
 
-const STEPS = [
-  {
-    key: 'map',
-    icon: Compass,
-    eyebrow: '第一步',
-    title: '先看地图',
-    text: '点一下省份会亮，点第二下才进入城市。城市里再点封面，就能看到那条念想。',
-  },
-  {
-    key: 'link',
-    icon: Link2,
-    eyebrow: '第二步',
-    title: '把链接变成念想',
-    text: '在右上角点“加念想”，粘贴抖音分享链接，标题、城市和封面会自动识别。',
-  },
-  {
-    key: 'local',
-    icon: ShieldCheck,
-    eyebrow: '第三步',
-    title: '只留在本机',
-    text: '现在的版本不接云端。数据存在这台设备的浏览器里，可以随时导出 JSON 备份。',
-  },
+const BASE = import.meta.env.BASE_URL;
+
+const GESTURES = [
+  { image: 'gesture-1.png', title: '单指滑动', text: '拖动地图' },
+  { image: 'gesture-2.png', title: '双指滑动', text: '拖动地图' },
+  { image: 'gesture-3.png', title: '单指点击', text: '放大到省份' },
+  { image: 'gesture-4.png', title: '双指开合', text: '放大/缩小' },
+  { image: 'gesture-5.png', title: '点击空白处', text: '隐藏部分界面' },
+  { image: 'gesture-6.png', title: '点击归位按钮', text: '回到模型初始状态' },
 ];
 
 export default function Onboarding({ onDone }) {
-  const [step, setStep] = useState(0);
-  const current = STEPS[step];
-  const Icon = current.icon;
-  const last = step === STEPS.length - 1;
-
   return (
-    <div className="onboarding">
-      <motion.section
-        className="onboarding-card glass-strong"
-        initial={{ opacity: 0, y: 24, scale: 0.98 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ type: 'spring', stiffness: 240, damping: 26 }}
+    <div className="gesture-guide">
+      <motion.div
+        className="gesture-inner"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.35 }}
       >
-        <button className="onboarding-skip" onClick={onDone}>
-          跳过 <X size={13} />
-        </button>
+        <div className="gesture-heading">
+          <Compass size={22} strokeWidth={1.6} />
+          <h1>浏览模式操作说明</h1>
+        </div>
 
-        <div className="onboarding-icon"><Icon size={26} /></div>
-        <p className="eyebrow">{current.eyebrow}</p>
-        <h1>{current.title}</h1>
-        <p className="onboarding-text">{current.text}</p>
-
-        <div className="onboarding-dots">
-          {STEPS.map((item, index) => (
-            <button
-              key={item.key}
-              className={index === step ? 'active' : ''}
-              onClick={() => setStep(index)}
-              aria-label={`第 ${index + 1} 步`}
-            />
+        <div className="gesture-list">
+          {GESTURES.map((item) => (
+            <div className="gesture-row" key={item.title}>
+              <img className="gesture-hand" src={`${BASE}gestures/${item.image}`} alt="" />
+              <div className="gesture-copy">
+                <strong>{item.title}</strong>
+                <span>{item.text}</span>
+              </div>
+            </div>
           ))}
         </div>
 
-        <div className="onboarding-actions">
-          {step > 0 ? <button className="ghost" onClick={() => setStep(step - 1)}>上一步</button> : <span />}
-          <button className="primary" onClick={() => (last ? onDone() : setStep(step + 1))}>
-            {last ? '开始使用' : '下一步'} <ArrowRight size={15} />
-          </button>
-        </div>
-      </motion.section>
+        <button className="gesture-done" onClick={onDone}>知道了</button>
+      </motion.div>
     </div>
   );
 }

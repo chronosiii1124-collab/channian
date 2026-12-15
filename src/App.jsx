@@ -10,31 +10,46 @@ import {
   MapPin,
   Sparkles,
   Plus,
-  LogOut,
   UserRound,
   Search,
   Trash2,
   RotateCcw,
+  LocateFixed,
+  CircleHelp,
+  Eye,
+  EyeOff,
+  Dices,
+  LayoutGrid,
+  List,
+  MapPinned,
+  Menu,
+  X,
 } from 'lucide-react';
 import MapChart from './MapChart';
-import { DetailSheet, Dock, EmptyState, SearchBox, TiltCard } from './components';
-import AuthPage from './AuthPage';
+import { DetailSheet, Dock, EmptyState, ListRow, SearchBox, TiltCard } from './components';
+import { parseTitle } from './titleUtils';
+import { matchesUserCity } from './locationUtils';
 import AddLinkModal from './AddLinkModal';
 import LocationPicker from './LocationPicker';
 import Onboarding from './Onboarding';
 import Toast from './Toast';
-import RecipeSheet, { RecipeLoading } from './RecipeSheet';
+import ModelConnections, { extractFrames, request as modelRequest } from './ModelConnections';
+import RecipeSheet from './RecipeSheet';
+import UserLocationSheet from './UserLocationSheet';
+import RandomPickSheet from './RandomPickSheet';
 import { RECIPE_STEPS } from './recipeData';
 import { THEMES } from './themes';
 
-const AUTH_KEY = 'channian-auth-v1';
 const EXTRA_KEY = 'channian-extra-records-v1';
+const CONTENT_ANALYSIS_KEY = 'channian-content-analysis-v1';
+const SOURCE_MERGE_KEY = 'channian-source-merges-v1';
 const LOCATION_KEY = 'channian-location-overrides-v1';
+const USER_LOCATION_KEY = 'channian-user-location-v1';
 const TRASH_KEY = 'channian-trash-v1';
 const TOMBSTONE_KEY = 'channian-tombstones-v1';
 const DEMO_MODE = new URLSearchParams(window.location.search).get('demo') === '1'
   || String(import.meta.env.VITE_DATA_FILE || '').includes('data.sample.json');
-const DATA_FILE = DEMO_MODE ? 'data.sample.json' : 'data.json';
+const CONNECT_DOUYIN = !DEMO_MODE && new URLSearchParams(window.location.search).get('connect') === 'douyin';
 const ASSET_BASE = import.meta.env.BASE_URL || '/';
 const asset = (name) => `${ASSET_BASE}${String(name).replace(/^\/+/, '')}`;
 
@@ -220,9 +235,26 @@ function SearchPage({ query, setQuery, records, recent = [], onRemember, onOpen,
   );
 }
 
-function CollectionPage({ page, records, query, setQuery, onOpen, filterLabel, onClearFilter, onAdd, pendingRecords = [], onLocate, onBulkLocate, onBulkDelete }) {
+function CollectionPage({
+  page,
+  records,
+  query,
+  setQuery,
+  onOpen,
+  filterLabel,
+  onClearFilter,
+  onAdd,
+  pendingRecords = [],
+  onLocate,
+  onBulkLocate,
+  onBulkDelete,
+  onBatchClassify,
+  batchStatus = null,
+  userLocation = null,
+}) {
   const meta = PAGE_META[page];
   const [filter, setFilter] = useState('all');
+  const [viewMode, setViewMode] = useState('grid'); // grid | city | list
   const [bulk, setBulk] = useState(false);
   const [picked, setPicked] = useState(new Set());
   const [manage, setManage] = useState(false);
@@ -239,21 +271,28 @@ function CollectionPage({ page, records, query, setQuery, onOpen, filterLabel, o
   const searched = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return records;
-    return records.filter((r) => [r.title, r.author, r.city, r.place].join(' ').toLowerCase().includes(q));
+    return records.filter((r) => [r.title, r.author, r.city, r.place, ...(r.analysis?.tags || [])].join(' ').toLowerCase().includes(q));
   }, [records, query]);
 
   const filters = [
     { key: 'all', label: '全部' },
+    ...(page === 'saved' && userLocation?.city ? [{ key: 'local', label: userLocation.city }] : []),
     { key: 'city', label: '有城市' },
     { key: 'pending', label: '地点待定' },
+    ...(page === 'saved' ? [{ key: 'unclassified', label: '待分类' }] : []),
     { key: 'cover', label: '有封面' },
     { key: 'nocover', label: '缺封面' },
     ...(page === 'saved' ? [{ key: 'recipe', label: '菜谱' }] : []),
   ];
 
   function matches(record, key) {
+    if (key === 'local') return matchesUserCity(record, userLocation);
     if (key === 'city') return Boolean(record.city);
     if (key === 'pending') return !record.city;
+    if (key === 'unclassified') {
+      const dest = record.analysis?.manualDestination || record.analysis?.destination;
+      return dest === 'pending' || Boolean(record.analysis?.classificationError);
+    }
     if (key === 'cover') return Boolean(record.cover);
     if (key === 'nocover') return !record.cover;
     if (key === 'recipe') return record.kind === 'recipe';
@@ -268,6 +307,21 @@ function CollectionPage({ page, records, query, setQuery, onOpen, filterLabel, o
   const pendingIds = new Set(pendingRecords.map((record) => record.id));
   const showPending = page === 'inspiration' && !query.trim() && pendingRecords.length > 0 && (filter === 'all' || filter === 'pending');
   const otherRecords = showPending ? filtered.filter((record) => !pendingIds.has(record.id)) : filtered;
+
+  const groupedByCity = useMemo(() => {
+    if (viewMode !== 'city') return [];
+    const groups = new Map();
+    for (const record of otherRecords) {
+      const key = record.city || '地点待定';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(record);
+    }
+    return [...groups.entries()].sort((a, b) => {
+      if (a[0] === '地点待定') return 1;
+      if (b[0] === '地点待定') return -1;
+      return b[1].length - a[1].length;
+    });
+  }, [otherRecords, viewMode]);
 
   function togglePicked(id) {
     setPicked((previous) => {
@@ -303,25 +357,31 @@ function CollectionPage({ page, records, query, setQuery, onOpen, filterLabel, o
     setChecked(new Set());
   }
 
+  async function bulkClassify() {
+    const chosen = filtered.filter((record) => checked.has(record.id));
+    if (!chosen.length || !onBatchClassify) return;
+    await onBatchClassify(chosen);
+    setManage(false);
+    setChecked(new Set());
+  }
+
   return (
     <main className="collection-page">
       <header className="page-head">
         <div>
-          <p className="eyebrow">
-            <Sparkles size={13} /> {meta.subtitle}
-          </p>
+          <p className="eyebrow">{meta.subtitle}</p>
           <h1>{meta.title}</h1>
           {filterLabel ? (
             <button className="filter-chip" onClick={onClearFilter}>
               {filterLabel} <span>×</span>
             </button>
           ) : null}
-          <p className="muted">{filtered.length} 个念想</p>
+          <p className="muted">{filtered.length} 条记录</p>
         </div>
         <div className="page-actions">
           <SearchBox value={query} onChange={setQuery} />
           <button className="ghost small" onClick={() => { setManage((value) => !value); setChecked(new Set()); }}>
-            {manage ? '完成' : '批量清除'}
+            {manage ? '完成' : '批量整理'}
           </button>
           {onAdd ? (
             <button className="primary small" onClick={onAdd}>
@@ -330,24 +390,65 @@ function CollectionPage({ page, records, query, setQuery, onOpen, filterLabel, o
           ) : null}
         </div>
       </header>
-      <div className="filter-bar">
-        {filters.map((item) => (
+      <div className="filter-toolbar">
+        <div className="filter-bar">
+          {filters.map((item) => (
+            <button
+              key={item.key}
+              className={filter === item.key ? 'active' : ''}
+              onClick={() => setFilter(item.key)}
+            >
+              {item.label}
+              <b>{searched.filter((record) => matches(record, item.key)).length}</b>
+            </button>
+          ))}
+        </div>
+        <div className="view-switch glass" role="group" aria-label="切换展示视图">
           <button
-            key={item.key}
-            className={filter === item.key ? 'active' : ''}
-            onClick={() => setFilter(item.key)}
+            type="button"
+            className={viewMode === 'grid' ? 'active' : ''}
+            onClick={() => setViewMode('grid')}
+            title="海报网格"
           >
-            {item.label}
-            <b>{searched.filter((record) => matches(record, item.key)).length}</b>
+            <LayoutGrid size={13} /> 网格
           </button>
-        ))}
+          <button
+            type="button"
+            className={viewMode === 'city' ? 'active' : ''}
+            onClick={() => setViewMode('city')}
+            title="按城市分组"
+          >
+            <MapPinned size={13} /> 城市
+          </button>
+          <button
+            type="button"
+            className={viewMode === 'list' ? 'active' : ''}
+            onClick={() => setViewMode('list')}
+            title="精简列表"
+          >
+            <List size={13} /> 列表
+          </button>
+        </div>
       </div>
+      {batchStatus ? (
+        <div className="bulk-bar batch-status glass" role="status">
+          <span>
+            DeepSeek 批量分类：{batchStatus.done} / {batchStatus.total}
+            {batchStatus.failed ? `（失败 ${batchStatus.failed} 条）` : ''}
+          </span>
+        </div>
+      ) : null}
       {manage ? (
         <div className="bulk-bar manage-bar glass">
           <span>已选 {checked.size} 条</span>
           <button className="ghost small" onClick={() => setChecked(new Set(filtered.map((record) => record.id)))}>全选</button>
           <button className="ghost small" onClick={() => setChecked(new Set())}>清空</button>
-          <button className="danger small" disabled={!checked.size} onClick={bulkDelete}>移入回收站</button>
+          {onBatchClassify ? (
+            <button className="primary small" disabled={!checked.size || Boolean(batchStatus)} onClick={bulkClassify}>
+              自动归类
+            </button>
+          ) : null}
+          <button className="danger small" disabled={!checked.size || Boolean(batchStatus)} onClick={bulkDelete}>移入回收站</button>
         </div>
       ) : null}
       {filtered.length ? (
@@ -391,23 +492,58 @@ function CollectionPage({ page, records, query, setQuery, onOpen, filterLabel, o
             </section>
           ) : null}
           {otherRecords.length ? (
-            <CardGrid
-              records={otherRecords}
-              onOpen={onOpen}
-              selectable={manage}
-              selectedIds={checked}
-              onSelect={toggleChecked}
-            />
+            viewMode === 'list' ? (
+              <div className="list-stack">
+                {otherRecords.map((record) => (
+                  <ListRow
+                    key={record.id}
+                    record={record}
+                    onOpen={onOpen}
+                    selectable={manage}
+                    selected={checked.has(record.id)}
+                    onSelect={toggleChecked}
+                  />
+                ))}
+              </div>
+            ) : viewMode === 'city' ? (
+              <div className="city-group-list">
+                {groupedByCity.map(([cityName, groupRecords]) => (
+                  <section key={cityName} className="city-group-section">
+                    <div className="city-group-head">
+                      <h2>
+                        <MapPin size={15} /> {cityName}
+                      </h2>
+                      <span>{groupRecords.length} 条</span>
+                    </div>
+                    <CardGrid
+                      records={groupRecords}
+                      onOpen={onOpen}
+                      selectable={manage}
+                      selectedIds={checked}
+                      onSelect={toggleChecked}
+                    />
+                  </section>
+                ))}
+              </div>
+            ) : (
+              <CardGrid
+                records={otherRecords}
+                onOpen={onOpen}
+                selectable={manage}
+                selectedIds={checked}
+                onSelect={toggleChecked}
+              />
+            )
           ) : null}
         </>
       ) : (
-        <EmptyState icon="🫧" title="这里还是空的" text="去地图上点一个省份，或者换个关键词试试。" />
+        <EmptyState icon="🫧" title="这里还是空的" text={page === 'saved' && !records.length ? '点「加念想」连接抖音或粘贴链接。' : '去地图上点一个省份，或者换个关键词试试。'} />
       )}
     </main>
   );
 }
 
-function ProfilePage({ records, onOpen, user, onLogout, theme, onTheme, online, onInstall, trashCount = 0, onOpenTrash }) {
+function ProfilePage({ records, onOpen, onConnect, theme, onTheme, online, dbOnline = false, onInstall, trashCount = 0, onOpenTrash, userLocation, onOpenUserLocation }) {
   const stats = useMemo(() => {
     const cities = new Set(records.map((r) => r.city).filter(Boolean));
     const provinces = new Set(records.map((r) => r.province).filter(Boolean));
@@ -434,26 +570,16 @@ function ProfilePage({ records, onOpen, user, onLogout, theme, onTheme, online, 
             <Compass size={13} /> 我的地图
           </p>
           <h1>我的</h1>
-          <p className="muted">数据只留在本机浏览器</p>
+          <p className="muted">{DEMO_MODE ? '公开样例' : '收藏保存在本机数据库'}</p>
         </div>
       </header>
-
-      <section className="account glass">
-        <div className="account-avatar">{(user?.name || '游').slice(0, 1)}</div>
+      {!DEMO_MODE && <section className="account glass">
         <div className="account-info">
-          <h3>{user?.name || '游客'}</h3>
-          <p>
-            {user?.guest
-              ? '未登录 · 数据只在本机'
-              : `${user?.method === 'phone' ? '手机号' : '邮箱'} · ${user?.identifier || ''}`}
-          </p>
+          <h3>抖音收藏</h3>
+          <p>使用这台电脑上的抖音 CLI 授权并同步。</p>
         </div>
-        {user?.guest ? (
-          <button className="primary small" onClick={onLogout}>登录 / 注册</button>
-        ) : (
-          <button className="ghost small" onClick={onLogout}><LogOut size={15} /> 退出</button>
-        )}
-      </section>
+        <button className="primary small" onClick={onConnect}>连接抖音</button>
+      </section>}
 
       <section className="stat-grid">
         <div className="stat glass">
@@ -501,10 +627,23 @@ function ProfilePage({ records, onOpen, user, onLogout, theme, onTheme, online, 
       </section>
 
       <section className="settings glass">
+        <div className="settings-row">
+          <div>
+            <h3>我的定位</h3>
+            <p>
+              {userLocation?.city
+                ? `${userLocation.city}${userLocation.province ? ` · ${userLocation.province}` : ''}（今天吃什么优先抽同城）`
+                : '未设置 · 设置后「今天吃什么」优先从你所在城市抽取'}
+            </p>
+          </div>
+          <button className="ghost" onClick={onOpenUserLocation}>
+            <LocateFixed size={16} /> {userLocation?.city ? '切换' : '去定位'}
+          </button>
+        </div>
         <div className="settings-row install-row">
           <div>
             <h3>安装到主屏幕</h3>
-            <p>手机浏览器菜单里选“添加到主屏幕”，用起来更像 App。</p>
+            <p>支持安装的浏览器可创建快捷方式，使用时仍需启动本机服务。</p>
           </div>
           <button className="ghost" onClick={onInstall}>
             <Download size={16} /> 安装
@@ -515,7 +654,8 @@ function ProfilePage({ records, onOpen, user, onLogout, theme, onTheme, online, 
             <h3>本机状态</h3>
             <p>
               <span className={`status-pill ${online ? '' : 'offline'}`}>{online ? '在线' : '离线'}</span>
-              {' '}数据只在本机 · 云同步未开启
+              {' '}
+              {dbOnline ? 'SQLite 本地库已连接 · 仅此电脑' : '数据只在本机浏览器 · 云同步未开启'}
             </p>
           </div>
         </div>
@@ -530,8 +670,8 @@ function ProfilePage({ records, onOpen, user, onLogout, theme, onTheme, online, 
         </div>
         <div className="settings-row">
           <div>
-            <h3>导出完整备份</h3>
-            <p>换浏览器或换设备前，先把这一份存好。</p>
+            <h3>导出收藏</h3>
+            <p>导出当前收藏列表，完整备份请在服务停止后复制数据库。</p>
           </div>
           <button className="primary" onClick={exportData}>
             <Download size={16} /> 导出 JSON
@@ -550,13 +690,14 @@ function ProfilePage({ records, onOpen, user, onLogout, theme, onTheme, online, 
             <p>
               {DEMO_MODE
                 ? '公开样例：30 条，覆盖 20 个城市、地点待定和在家做；自动识别需本地版。'
-                : '100 条收藏 + 183 条聊天分享，按视频去重后 261 条。'}
+                : '首次使用时可连接抖音，也可以粘贴单条或批量链接。'}
             </p>
           </div>
-          <button className="ghost" onClick={() => onOpen(records[0])}>
+          <button className="ghost" disabled={!records.length} onClick={() => onOpen(records[0])}>
             看一条 <ArrowUpRight size={15} />
           </button>
         </div>
+        <ModelConnections />
       </section>
     </main>
   );
@@ -576,9 +717,17 @@ function useIsMobile() {
 export default function App() {
   const [data, setData] = useState(null);
   const [chinaGeo, setChinaGeo] = useState(null);
-  const [page, setPage] = useState('map');
+  const [page, setPage] = useState(() => {
+    const wanted = new URLSearchParams(window.location.search).get('page');
+    return ['map', 'saved', 'inspiration', 'recipe', 'profile'].includes(wanted) ? wanted : 'map';
+  });
   const [province, setProvince] = useState(null);
   const [provinceZoomed, setProvinceZoomed] = useState(false);
+  const [mapResetKey, setMapResetKey] = useState(0);
+  const [mapDirty, setMapDirty] = useState(false);
+  const [mapFocus, setMapFocus] = useState(false);
+  const [mapMenuOpen, setMapMenuOpen] = useState(false);
+  const mapMenuRef = useRef(null);
   const [city, setCity] = useState(null);
   const [pageFilter, setPageFilter] = useState(null);
   const [query, setQuery] = useState('');
@@ -586,14 +735,32 @@ export default function App() {
   const [installEvent, setInstallEvent] = useState(null);
   const [online, setOnline] = useState(() => navigator.onLine);
   const [selected, setSelected] = useState(null);
+  const lastDetail = useRef(null);
+  useEffect(() => {
+    const previous = lastDetail.current;
+    lastDetail.current = selected;
+    if (!previous?.unread || previous.id === selected?.id) return;
+    async function markRead() {
+      await modelRequest('/api/records/patch', { id: previous.id, fields: { unread: false } });
+      const mark = (row) => row.id === previous.id ? { ...row, unread: false } : row;
+      setData((rows) => rows?.map(mark));
+      setExtraRecords((rows) => rows.map(mark));
+    }
+    markRead().catch(() => notify('已读状态未保存，请稍后再打开这条收藏。'));
+  }, [selected]);
+
   const [recipeCache, setRecipeCache] = useState(() => readStored('channian-recipe-cache-v1', {}));
-  const [analyzing, setAnalyzing] = useState(null);
+  const [contentAnalysis, setContentAnalysis] = useState(() => readStored(CONTENT_ANALYSIS_KEY, {}));
+  const [sourceMerges, setSourceMerges] = useState(() => readStored(SOURCE_MERGE_KEY, {}));
+  const [batchStatus, setBatchStatus] = useState(null);
+  const [hoveredCity, setHoveredCity] = useState(null);
+  const [randomOpen, setRandomOpen] = useState(false);
+  const [userLocation, setUserLocation] = useState(() => readStored(USER_LOCATION_KEY, null));
+  const [userLocOpen, setUserLocOpen] = useState(false);
+  const [dbOnline, setDbOnline] = useState(false);
   const [recipeView, setRecipeView] = useState(null);
-  const [user, setUser] = useState(() => readStored(AUTH_KEY, null));
-  const [showAuth, setShowAuth] = useState(() => !readStored(AUTH_KEY, null));
-  const [showOnboarding, setShowOnboarding] = useState(() => (
-    Boolean(readStored(AUTH_KEY, null)) && localStorage.getItem('channian-onboarded-v1') !== '1'
-  ));
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [extraRecords, setExtraRecords] = useState(() => readStored(EXTRA_KEY, []));
   const [locationOverrides, setLocationOverrides] = useState(() => readStored(LOCATION_KEY, {}));
   const [locating, setLocating] = useState(null);
@@ -601,21 +768,68 @@ export default function App() {
   const [trash, setTrash] = useState(() => readStored(TRASH_KEY, []));
   const [tombstones, setTombstones] = useState(() => readStored(TOMBSTONE_KEY, []));
   const [theme, setTheme] = useState(() => {
-    const stored = localStorage.getItem('channian-theme');
-    const alias = { ember: 'grain', tide: 'matte', dusk: 'matte' };
-    if (['night', 'grain', 'matte', 'paper'].includes(stored)) return stored;
-    return alias[stored] || 'night';
+    const stored = localStorage.getItem('channian-theme-v3');
+    const alias = { ivory: 'mist', night: 'charcoal', matte: 'charcoal', ember: 'grain', tide: 'charcoal', dusk: 'charcoal' };
+    if (['mist', 'charcoal', 'paper', 'grain'].includes(stored)) return stored;
+    return alias[stored] || 'mist';
   });
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
-  const [addOpen, setAddOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(CONNECT_DOUYIN ? 'favorites' : false);
   const [cities, setCities] = useState([]);
   const shelfRef = useRef(null);
+  const mapSearchRef = useRef(null);
   const isMobile = useIsMobile();
 
   useEffect(() => {
+    function onKeyDown(event) {
+      const target = event.target;
+      const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if (event.key === 'Escape') {
+        if (mapMenuOpen) { setMapMenuOpen(false); return; }
+        if (userLocOpen) { setUserLocOpen(false); return; }
+        if (recipeView) { setRecipeView(null); return; }
+        if (randomOpen) { setRandomOpen(false); return; }
+        if (addOpen) { setAddOpen(false); return; }
+        if (locating) { setLocating(null); return; }
+        if (bulkTargets.length) { setBulkTargets([]); return; }
+        if (selected) { setSelected(null); return; }
+        if (query) { setQuery(''); return; }
+        if (mapFocus) { setMapFocus(false); }
+        return;
+      }
+      if (typing || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === '/') {
+        event.preventDefault();
+        if (page === 'map' && mapSearchRef.current) {
+          mapSearchRef.current.focus();
+        } else {
+          setPage('search');
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mapMenuOpen, mapFocus, userLocOpen, recipeView, randomOpen, addOpen, locating, bulkTargets.length, selected, query, page]);
+
+  useEffect(() => {
+    if (!mapMenuOpen) return undefined;
+    const onPointerDown = (event) => {
+      if (mapMenuRef.current && !mapMenuRef.current.contains(event.target)) {
+        setMapMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [mapMenuOpen]);
+
+  useEffect(() => {
+    if (page !== 'map' || mapFocus) setMapMenuOpen(false);
+  }, [page, mapFocus]);
+
+  useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem('channian-theme', theme);
+    localStorage.setItem('channian-theme-v3', theme);
   }, [theme]);
 
   useEffect(() => {
@@ -635,27 +849,75 @@ export default function App() {
     };
   }, []);
 
+  function applyDbSnapshot(snap) {
+    const dbRecords = snap.records || [];
+    setData(dbRecords);
+    setTrash(snap.trash || []);
+    setExtraRecords([]);
+    setLocationOverrides({});
+    setSourceMerges({});
+    setTombstones([]);
+    const analysisMap = {};
+    for (const rec of dbRecords) {
+      if (rec.analysis) analysisMap[rec.id] = rec.analysis;
+    }
+    setContentAnalysis(analysisMap);
+    if (snap.recipes && typeof snap.recipes === 'object') {
+      setRecipeCache((prev) => ({ ...prev, ...snap.recipes }));
+    }
+    if (snap.userLocation) {
+      setUserLocation(snap.userLocation);
+      localStorage.setItem(USER_LOCATION_KEY, JSON.stringify(snap.userLocation));
+    }
+    setDbOnline(true);
+  }
+
+  async function refreshFromDb() {
+    if (DEMO_MODE) return false;
+    try {
+      const res = await fetch('/api/records');
+      const snap = await res.json();
+      if (!res.ok || !snap?.ok) return false;
+      applyDbSnapshot(snap);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function postDb(path, body) {
+    if (DEMO_MODE || !dbOnline) return;
+    fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).then((res) => {
+      if (!res.ok) throw new Error();
+    }).catch(() => notify('未能保存到本机，请检查服务后重试'));
+  }
+
   useEffect(() => {
     let alive = true;
-    Promise.all([
-      fetch(asset(DATA_FILE))
-        .then((res) => {
-          if (!res.ok) throw new Error('primary data missing');
-          return res.json();
-        })
-        .catch(() => fetch(asset('data.sample.json')).then((res) => res.json())),
-      fetch(asset('china.json')).then((res) => res.json()),
-      fetch(asset('cities.json')).then((res) => res.json()),
-    ])
-      .then(([dataJson, geo, cityJson]) => {
-        if (!alive) return;
-        setData(dataJson.records || []);
-        setChinaGeo(geo);
-        setCities(cityJson || []);
-      })
-      .catch(() => {
-        if (alive) setData([]);
-      });
+    async function loadInitial() {
+      const [geo, cityJson] = await Promise.all([
+        fetch(asset('china.json')).then((res) => res.json()),
+        fetch(asset('cities.json')).then((res) => res.json()),
+      ]);
+      if (!alive) return;
+      setChinaGeo(geo);
+      setCities(cityJson || []);
+
+      const res = await fetch(DEMO_MODE ? asset('data.sample.json') : '/api/records');
+      if (!res.ok) throw new Error('load failed');
+      const result = await res.json();
+      if (!alive) return;
+      if (!Array.isArray(result.records) || (!DEMO_MODE && !result.ok)) throw new Error('invalid snapshot');
+      if (DEMO_MODE) setData(result.records);
+      else applyDbSnapshot(result);
+    }
+    loadInitial().catch(() => {
+      if (alive) setLoadFailed(true);
+    });
     return () => {
       alive = false;
     };
@@ -669,11 +931,28 @@ export default function App() {
     const trashIds = new Set(trash.map((entry) => entry.record.id));
     const hiddenIds = new Set(tombstones);
     return merged
-      .map((record) => (
-        locationOverrides[record.id] ? { ...record, ...locationOverrides[record.id] } : record
-      ))
+      .map((record) => {
+        const located = { ...record, ...locationOverrides[record.id] };
+        const mergedSources = [...new Set([
+          ...(Array.isArray(located.sources) ? located.sources : []),
+          located.source,
+          ...(sourceMerges[record.id] || []),
+        ].filter(Boolean))];
+        const withSources = mergedSources.length ? { ...located, sources: mergedSources } : located;
+        const analysis = contentAnalysis[record.id];
+        if (!analysis) return withSources;
+        const effectiveDest = analysis.manualDestination || analysis.destination;
+        const nextKind = analysis.manualDestination
+          ? (analysis.manualDestination === 'recipe' ? 'recipe' : 'place')
+          : (effectiveDest === 'recipe' && !withSources.place ? 'recipe' : withSources.kind);
+        return {
+          ...withSources,
+          analysis,
+          kind: nextKind,
+        };
+      })
       .filter((record) => !trashIds.has(record.id) && !hiddenIds.has(record.id));
-  }, [seedRecords, extraRecords, locationOverrides, trash, tombstones]);
+  }, [seedRecords, extraRecords, locationOverrides, sourceMerges, contentAnalysis, trash, tombstones]);
 
   const pendingRecords = useMemo(
     () => records.filter((record) => !record.city && !record.place && record.kind !== 'recipe'),
@@ -691,7 +970,7 @@ export default function App() {
       setCity(wantedCity);
       setProvinceZoomed(true);
     } else if (wantedProvince) {
-      setProvinceZoomed(!isMobile);
+      setProvinceZoomed(true);
     }
     if (['map', 'saved', 'inspiration', 'recipe', 'profile'].includes(wantedPage)) setPage(wantedPage);
   }, [data]);
@@ -743,30 +1022,54 @@ export default function App() {
     return records.filter((r) => [r.title, r.author, r.city, r.place].join(' ').toLowerCase().includes(q));
   }, [records, query]);
 
-  if (showAuth) return <AuthPage onAuth={handleAuth} />;
+  if (loadFailed) return <main className="splash" role="alert">
+    <h2>{DEMO_MODE ? '样例加载失败' : '暂时无法读取本机收藏'}</h2>
+    {!DEMO_MODE && <p>请重新运行启动馋念.command 或 python3 start.py 后重试。</p>}
+    <button className="primary" onClick={() => window.location.reload()}>重新连接</button>
+  </main>;
   if (showOnboarding) return <Onboarding onDone={completeOnboarding} />;
   if (!data || !chinaGeo) return <Splash />;
 
   function chooseProvince(name) {
     setQuery('');
-    if (!isMobile) {
-      setProvince(name);
-      setCity(null);
-      setProvinceZoomed(true);
-      return;
-    }
-    if (province === name && !provinceZoomed) {
-      setProvinceZoomed(true);
-      return;
-    }
+    setHoveredCity(null);
     setProvince(name);
     setCity(null);
-    setProvinceZoomed(false);
+    setProvinceZoomed(true);
+    setMapFocus(false);
   }
 
   function chooseCity(name) {
+    setHoveredCity(null);
+    const normalized = name.replace(/市$/, '');
+    const cityInfo = cities.find((item) => item.name.replace(/市$/, '') === normalized);
+    const target = records.find((record) => record.city === name && record.coord);
+    setProvince(target?.province || cityInfo?.province || null);
     setCity(name);
     setProvinceZoomed(true);
+    setMapFocus(false);
+  }
+
+  function saveUserLocation(nextLoc) {
+    setUserLocation(nextLoc);
+    localStorage.setItem(USER_LOCATION_KEY, JSON.stringify(nextLoc));
+    postDb('/api/user-location', { userLocation: nextLoc });
+    notify(`已定位到 ${nextLoc.city}`);
+  }
+
+  function clearUserLocation() {
+    setUserLocation(null);
+    localStorage.removeItem(USER_LOCATION_KEY);
+    postDb('/api/user-location', { userLocation: null });
+    notify('已清除定位');
+  }
+
+  function openRandomPick() {
+    if (!records.length) {
+      notify('还没有可抽取的念想');
+      return;
+    }
+    setRandomOpen(true);
   }
 
   function resetMap() {
@@ -774,6 +1077,9 @@ export default function App() {
     setProvinceZoomed(false);
     setCity(null);
     setPageFilter(null);
+    setMapFocus(false);
+    setMapDirty(false);
+    setMapResetKey((value) => value + 1);
   }
 
   function scrollShelf(direction) {
@@ -838,29 +1144,30 @@ export default function App() {
     notify(`主题已切换：${item?.name || nextTheme}`);
   }
 
-  function handleAuth(nextUser) {
-    localStorage.setItem(AUTH_KEY, JSON.stringify(nextUser));
-    setUser(nextUser);
-    setShowAuth(false);
-    if (localStorage.getItem('channian-onboarded-v1') !== '1') setShowOnboarding(true);
-    notify(nextUser.guest ? '先逛逛，数据只留本机' : `欢迎，${nextUser.name}`);
-  }
-
   function completeOnboarding() {
-    localStorage.setItem('channian-onboarded-v1', '1');
+    localStorage.setItem('channian-gesture-guide-v1', '1');
     setShowOnboarding(false);
   }
 
-  function logout() {
-    localStorage.removeItem(AUTH_KEY);
-    setUser(null);
-    setShowAuth(true);
-    notify('已退出登录');
-  }
-
   function addRecord(record) {
+    const incomingSource = record.source || '自动识别';
+    const existsInSeed = seedRecords.some((item) => item.id === record.id);
+    const existsInExtra = extraRecords.some((item) => item.id === record.id);
+    postDb('/api/records', { record });
+    if (existsInSeed || existsInExtra) {
+      setSourceMerges((previous) => {
+        const existing = previous[record.id] || [];
+        const nextList = [...new Set([...existing, incomingSource])];
+        const next = { ...previous, [record.id]: nextList };
+        localStorage.setItem(SOURCE_MERGE_KEY, JSON.stringify(next));
+        return next;
+      });
+      setAddOpen(false);
+      notify(`已合并来源「${incomingSource}」，未重复建卡`);
+      return;
+    }
     setExtraRecords((previous) => {
-      const next = [record, ...previous.filter((item) => item.id !== record.id)];
+      const next = [{ ...record, unread: true }, ...previous.filter((item) => item.id !== record.id)];
       try {
         localStorage.setItem(EXTRA_KEY, JSON.stringify(next));
       } catch {
@@ -874,12 +1181,30 @@ export default function App() {
     notify('已加入念想');
   }
 
+  async function saveAmapPoi(id, poiId) {
+    const response = await fetch('/api/records/patch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, fields: { amapPoiId: poiId } }),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.ok || result.record?.amapPoiId !== poiId) {
+      throw new Error('高德分店保存失败');
+    }
+    const update = (record) => record?.id === id ? { ...record, amapPoiId: poiId } : record;
+    setData((previous) => previous?.map(update));
+    setExtraRecords((previous) => previous.map(update));
+    setSelected(update);
+    notify('高德分店已保存');
+  }
+
   function saveLocation(id, location) {
     setLocationOverrides((previous) => {
       const next = { ...previous, [id]: location };
       localStorage.setItem(LOCATION_KEY, JSON.stringify(next));
       return next;
     });
+    postDb('/api/records/patch', { id, fields: location });
     setLocating(null);
     notify('地点已保存');
   }
@@ -891,12 +1216,14 @@ export default function App() {
       localStorage.setItem(LOCATION_KEY, JSON.stringify(next));
       return next;
     });
+    postDb('/api/records/batch-location', { ids, location });
     setBulkTargets([]);
     notify(`已给 ${ids.length} 条念想选好地点`);
   }
 
   function moveToTrash(items) {
     if (!items.length) return;
+    postDb('/api/records/trash', { action: 'trash', ids: items.map((r) => r.id) });
     setTrash((previous) => {
       const existing = new Set(previous.map((entry) => entry.record.id));
       const additions = items
@@ -910,6 +1237,7 @@ export default function App() {
   }
 
   function restoreFromTrash(id) {
+    postDb('/api/records/trash', { action: 'restore', ids: [id] });
     setTrash((previous) => {
       const next = previous.filter((entry) => entry.record.id !== id);
       localStorage.setItem(TRASH_KEY, JSON.stringify(next));
@@ -919,6 +1247,7 @@ export default function App() {
   }
 
   function purgeFromTrash(id) {
+    postDb('/api/records/trash', { action: 'purge', ids: [id] });
     setTrash((previous) => {
       const next = previous.filter((entry) => entry.record.id !== id);
       localStorage.setItem(TRASH_KEY, JSON.stringify(next));
@@ -939,6 +1268,7 @@ export default function App() {
 
   function emptyTrash() {
     if (!trash.length) return;
+    postDb('/api/records/trash', { action: 'empty', ids: [] });
     const ids = trash.map((entry) => entry.record.id);
     setTrash([]);
     localStorage.setItem(TRASH_KEY, '[]');
@@ -955,45 +1285,207 @@ export default function App() {
     notify('回收站已清空');
   }
 
-  async function analyzeRecipe(record) {
-    setSelected(null);
-    setAnalyzing(record);
-    setRecipeView(null);
-    let generated = null;
-    try {
-      const response = await fetch('/api/recipe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: record.id, title: record.title, url: record.url }),
-      });
-      if (response.ok) {
-        const data = await response.json();
-        if (data?.ok && Array.isArray(data.steps) && data.steps.length) {
-          generated = {
-            ingredients: data.ingredients || [],
-            steps: data.steps,
-            tips: data.tips || [],
-            note: data.note || 'AI 从视频整理，请按原视频核对用量和火候',
-          };
-        }
+  async function analyzeRecipe(record, recipeText = record.title) {
+    let recipe = recipeCache[record.id] || RECIPE_STEPS[record.id];
+    if (!recipe) {
+      try {
+        const result = await modelRequest('/api/recipe', { recipeText });
+        recipe = { ingredients: result.ingredients, steps: result.steps, tips: result.tips, note: result.note };
+        const next = { ...recipeCache, [record.id]: recipe };
+        localStorage.setItem('channian-recipe-cache-v1', JSON.stringify(next));
+        setRecipeCache(next);
+        postDb('/api/records/patch', { id: record.id, fields: { recipe } });
+      } catch (error) {
+        notify(error.message || '菜谱原文不足，可在内容分析中补充食材和步骤。');
+        return;
       }
-    } catch {
-      // 本地静态版没有模型接口，使用已缓存的演示结果
     }
-    if (!generated) generated = recipeCache[record.id] || RECIPE_STEPS[record.id] || null;
-    if (!generated) {
-      setAnalyzing(null);
-      notify('这条还没有文字版，需要接入视频分析模型');
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    setRecipeCache((previous) => {
-      const next = { ...previous, [record.id]: generated };
-      localStorage.setItem('channian-recipe-cache-v1', JSON.stringify(next));
+    setSelected(null);
+    setRecipeView({ record, recipe });
+  }
+
+  function saveContentAnalysis(recordId, nextAnalysis, extraFields = {}) {
+    setContentAnalysis((previous) => {
+      const next = { ...previous, [recordId]: nextAnalysis };
+      localStorage.setItem(CONTENT_ANALYSIS_KEY, JSON.stringify(next));
       return next;
     });
-    setRecipeView({ record, recipe: generated });
-    setAnalyzing(null);
+    postDb('/api/records/patch', { id: recordId, fields: { analysis: nextAnalysis, ...extraFields } });
+    setSelected((current) => {
+      if (current?.id !== recordId) return current;
+      const effectiveDest = nextAnalysis.manualDestination || nextAnalysis.destination;
+      const nextKind = nextAnalysis.manualDestination
+        ? (nextAnalysis.manualDestination === 'recipe' ? 'recipe' : 'place')
+        : (effectiveDest === 'recipe' && !current.place ? 'recipe' : current.kind);
+      return {
+        ...current,
+        analysis: nextAnalysis,
+        kind: nextKind,
+      };
+    });
+  }
+
+  async function analyzeContent(record, file, transcript) {
+    const prevManual = contentAnalysis[record.id]?.manualDestination || undefined;
+    let result;
+    if (!file?.size && /(?:食材|配料|材料)\s*[:：]/.test(transcript) && /(?:步骤|做法)\s*[:：]/.test(transcript)) {
+      await analyzeRecipe(record, transcript);
+      return;
+    }
+    if (file?.size) {
+      const frames = await extractFrames(file);
+      const recipe = await modelRequest('/api/recipe', { frames, transcript });
+      const savedRecipe = {
+        ...recipe,
+        note: '根据视频画面和所填字幕整理',
+      };
+      const nextRecipes = {
+        ...recipeCache,
+        [record.id]: savedRecipe,
+      };
+      localStorage.setItem('channian-recipe-cache-v1', JSON.stringify(nextRecipes));
+      setRecipeCache(nextRecipes);
+      result = {
+        destination: recipe.classificationError ? 'pending' : 'recipe',
+        category: recipe.category || '',
+        tags: recipe.tags || [],
+        reason: recipe.category || '已从视频提取做菜步骤',
+        classificationError: recipe.classificationError || '',
+        mode: 'video',
+        updatedAt: new Date().toISOString(),
+        ...(prevManual ? { manualDestination: prevManual } : {}),
+      };
+      saveContentAnalysis(record.id, result, { recipe: savedRecipe });
+      notify(result.classificationError ? '菜谱已保留，分类失败可单独重试' : '内容整理完成');
+      return;
+    } else {
+      const classified = await modelRequest('/api/classify', {
+        title: record.title,
+        description: transcript,
+        source: record.source,
+        sources: record.sources,
+        place: record.place,
+        city: record.city,
+      });
+      result = {
+        destination: classified.destination,
+        category: classified.category || '',
+        tags: classified.tags || [],
+        reason: classified.reason || '',
+        classificationError: '',
+        mode: 'text',
+        updatedAt: new Date().toISOString(),
+        ...(prevManual ? { manualDestination: prevManual } : {}),
+      };
+    }
+    saveContentAnalysis(record.id, result);
+    notify(result.classificationError ? '菜谱已保留，分类失败可单独重试' : '内容整理完成');
+  }
+
+  async function retryClassify(record) {
+    const existing = contentAnalysis[record.id] || {};
+    const cached = recipeCache[record.id] || null;
+    const classified = await modelRequest('/api/classify', {
+      title: record.title,
+      source: record.source,
+      sources: record.sources,
+      place: record.place,
+      city: record.city,
+      recipe: cached ? {
+        title: cached.title || record.title,
+        ingredients: cached.ingredients || [],
+        steps: cached.steps || [],
+        tips: cached.tips || [],
+      } : undefined,
+    });
+    const nextAnalysis = {
+      ...existing,
+      destination: classified.destination,
+      category: classified.category || existing.category || '',
+      tags: classified.tags || [],
+      reason: classified.reason || existing.reason || '',
+      classificationError: '',
+      updatedAt: new Date().toISOString(),
+    };
+    saveContentAnalysis(record.id, nextAnalysis);
+    if (cached) {
+      const nextRecipes = {
+        ...recipeCache,
+        [record.id]: {
+          ...cached,
+          category: classified.category || cached.category || '',
+          tags: classified.tags || cached.tags || [],
+          classificationError: '',
+        },
+      };
+      localStorage.setItem('channian-recipe-cache-v1', JSON.stringify(nextRecipes));
+      setRecipeCache(nextRecipes);
+    }
+    notify('分类重试成功，未重复分析视频');
+  }
+
+  function setRecordDestination(record, destination) {
+    const existing = contentAnalysis[record.id] || {};
+    const nextAnalysis = {
+      ...existing,
+      manualDestination: destination,
+      updatedAt: new Date().toISOString(),
+    };
+    saveContentAnalysis(record.id, nextAnalysis);
+    notify('已保存手动去向');
+  }
+
+  async function batchClassify(items) {
+    if (!items.length || batchStatus) return;
+    let done = 0;
+    let failed = 0;
+    let lastError = '';
+    setBatchStatus({ total: items.length, done: 0, failed: 0 });
+    for (const record of items) {
+      try {
+        const prevManual = contentAnalysis[record.id]?.manualDestination || undefined;
+        const classified = await modelRequest('/api/classify', {
+          title: record.title,
+          source: record.source,
+          sources: record.sources,
+          place: record.place,
+          city: record.city,
+        });
+        saveContentAnalysis(record.id, {
+          destination: classified.destination,
+          category: classified.category || '',
+          tags: classified.tags || [],
+          reason: classified.reason || '',
+          classificationError: '',
+          mode: 'text',
+          updatedAt: new Date().toISOString(),
+          ...(prevManual ? { manualDestination: prevManual } : {}),
+        });
+      } catch (err) {
+        failed += 1;
+        lastError = err?.message || '分类失败';
+        const existing = contentAnalysis[record.id] || {};
+        saveContentAnalysis(record.id, {
+          ...existing,
+          destination: existing.destination || 'pending',
+          classificationError: lastError,
+          updatedAt: new Date().toISOString(),
+        });
+        if (lastError.includes('密钥')) {
+          done += 1;
+          setBatchStatus({ total: items.length, done, failed });
+          break;
+        }
+      }
+      done += 1;
+      setBatchStatus({ total: items.length, done, failed });
+    }
+    setBatchStatus(null);
+    if (failed) {
+      notify(`批量分类完成：成功 ${done - failed} 条，失败 ${failed} 条（${lastError}）`);
+    } else {
+      notify(`已完成 ${done} 条内容的 DeepSeek 分类`);
+    }
   }
 
   return (
@@ -1006,59 +1498,169 @@ export default function App() {
 
       <>
         {page === 'map' ? (
-          <main className="map-page">
+          <main className={`map-page ${mapFocus ? 'focus-mode' : ''}`}>
             <div className="map-stage">
               <MapChart
                 records={records}
                 chinaGeo={chinaGeo}
+                cities={cities}
+                resetKey={mapResetKey}
                 province={province}
                 provinceZoomed={provinceZoomed}
                 city={city}
+                userLocation={userLocation}
                 onProvince={chooseProvince}
                 onCity={chooseCity}
+                onCityHover={setHoveredCity}
+                onBlankTap={() => setMapFocus((value) => !value)}
+                onViewChange={setMapDirty}
                 isMobile={isMobile}
                 theme={theme}
               />
+              {province || city || mapDirty ? (
+                <button
+                  className={`map-reset-fab glass ${
+                    shelfRecords.length && (!isMobile || city)
+                      ? 'has-shelf'
+                      : isMobile && province && provinceZoomed && !city
+                        ? 'has-city-sheet'
+                        : ''
+                  }`}
+                  onClick={resetMap}
+                  aria-label="归位到全国"
+                >
+                  <LocateFixed size={15} />
+                  归位
+                </button>
+              ) : null}
             </div>
 
             <header className="topbar">
               <button className="brand glass" onClick={resetMap}>
-                <span className="brand-dot" />
                 <span>
                   馋念
-                  <small>{DEMO_MODE ? '30 条公开样例' : '城市觅食地图'}</small>
+                  <small>{DEMO_MODE ? '30 条样例' : '城市觅食地图'}</small>
                 </span>
               </button>
 
               <div className="breadcrumb glass">
-                <button onClick={resetMap} className={!province ? 'current' : ''}>
-                  全国
-                </button>
-                {province ? (
-                  <>
-                    <ChevronRight size={13} />
-                    <button onClick={() => setCity(null)} className={!city ? 'current' : ''}>
-                      {SHORT_PROVINCE(province)}
+                {isMobile ? (
+                  city ? (
+                    <button onClick={() => setCity(null)} className="current">
+                      ‹ {city}
                     </button>
-                  </>
-                ) : null}
-                {city ? (
+                  ) : province ? (
+                    <button onClick={resetMap} className="current">
+                      ‹ {SHORT_PROVINCE(province)}
+                    </button>
+                  ) : (
+                    <button onClick={resetMap} className="current">
+                      全国
+                    </button>
+                  )
+                ) : (
                   <>
-                    <ChevronRight size={13} />
-                    <span className="current">{city}</span>
+                    <button onClick={resetMap} className={!province ? 'current' : ''}>
+                      全国
+                    </button>
+                    {province ? (
+                      <>
+                        <ChevronRight size={13} />
+                        <button onClick={() => setCity(null)} className={!city ? 'current' : ''}>
+                          {SHORT_PROVINCE(province)}
+                        </button>
+                      </>
+                    ) : null}
+                    {city ? (
+                      <>
+                        <ChevronRight size={13} />
+                        <span className="current">{city}</span>
+                      </>
+                    ) : null}
                   </>
-                ) : null}
+                )}
               </div>
 
               <div className="topbar-actions">
                 <div className="topbar-search">
-                  <SearchBox value={query} onChange={setQuery} placeholder="搜一条念想" />
+                  <SearchBox value={query} onChange={setQuery} placeholder="搜一条念想（/）" inputRef={mapSearchRef} />
                 </div>
-                {!DEMO_MODE ? (
-                  <button className="add-button glass" onClick={() => setAddOpen(true)}>
-                    <Plus size={16} />
-                    <span>加念想</span>
-                  </button>
+                <button
+                  className={`map-tool loc-pill glass ${userLocation?.city ? 'active' : ''}`}
+                  onClick={() => { setMapMenuOpen(false); setUserLocOpen(true); }}
+                  title={userLocation?.city ? `当前定位：${userLocation.city}（点击切换）` : '设置我的定位'}
+                  aria-label="我的定位"
+                >
+                  <LocateFixed size={15} />
+                  <span>{userLocation?.city || '定位'}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`map-tool hide-pill map-eye-pill glass ${mapFocus ? 'active focus-restore-pill' : ''}`}
+                  onClick={() => { setMapMenuOpen(false); setMapFocus((value) => !value); }}
+                  title={mapFocus ? '显示地图菜单与工具栏' : '隐藏周围界面，纯净看图'}
+                  aria-label={mapFocus ? '显示界面' : '隐藏界面'}
+                >
+                  {mapFocus ? <Eye size={15} /> : <EyeOff size={15} />}
+                  <span>{mapFocus ? '显示界面' : '隐藏'}</span>
+                </button>
+                {!mapFocus ? (
+                  <div className="map-menu-wrap" ref={mapMenuRef}>
+                    <button
+                      type="button"
+                      className={`map-tool menu-pill glass ${mapMenuOpen ? 'open' : ''}`}
+                      onClick={() => setMapMenuOpen((value) => !value)}
+                      aria-expanded={mapMenuOpen}
+                      aria-haspopup="menu"
+                      aria-label="展开地图菜单"
+                    >
+                      {mapMenuOpen ? <X size={15} /> : <Menu size={15} />}
+                      <span>菜单</span>
+                    </button>
+                    {mapMenuOpen ? (
+                      <div className="map-menu-popover glass-strong" role="menu" aria-label="地图常用功能">
+                        {!DEMO_MODE ? (
+                          <button
+                            type="button"
+                            className="map-menu-item primary-item"
+                            role="menuitem"
+                            onClick={() => { setMapMenuOpen(false); setAddOpen(true); }}
+                          >
+                            <span className="map-menu-icon"><Plus size={16} /></span>
+                            <span className="map-menu-copy">
+                              <strong>收进馋念</strong>
+                              <small>粘贴链接或口令入库</small>
+                            </span>
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="map-menu-item"
+                          role="menuitem"
+                          onClick={() => { setMapMenuOpen(false); openRandomPick(); }}
+                        >
+                          <span className="map-menu-icon"><Dices size={16} /></span>
+                          <span className="map-menu-copy">
+                            <strong>随机美食</strong>
+                            <small>今天吃什么 · 优先抽同城</small>
+                          </span>
+                        </button>
+                        <div className="map-menu-divider" role="separator" />
+                        <button
+                          type="button"
+                          className="map-menu-item"
+                          role="menuitem"
+                          onClick={() => { setMapMenuOpen(false); setShowOnboarding(true); }}
+                        >
+                          <span className="map-menu-icon"><CircleHelp size={16} /></span>
+                          <span className="map-menu-copy">
+                            <strong>操作说明</strong>
+                            <small>地图缩放、拖拽与点击提示</small>
+                          </span>
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
             </header>
@@ -1081,7 +1683,7 @@ export default function App() {
                         {record.cover ? <img src={record.cover} alt="" loading="lazy" /> : '🍜'}
                       </span>
                       <span>
-                        <strong>{record.title}</strong>
+                        <strong>{parseTitle(record.title).headline}</strong>
                         <small>
                           {record.city || '地点待定'} · {record.author || '作者待补'}
                         </small>
@@ -1179,9 +1781,36 @@ export default function App() {
               </section>
             ) : null}
 
-            <p className="map-hint glass">
-              <Compass size={13} /> 可拖动 · 滚轮/双指缩放 · 点省份 → 点城市 · 城市颜色越深收藏越多
-            </p>
+            {!isMobile && hoveredCity ? (() => {
+              const previews = records.filter((r) => r.city === hoveredCity.name);
+              const thumbs = previews.filter((r) => r.cover).slice(0, 3);
+              const lead = previews[0] ? parseTitle(previews[0].title).headline : '';
+              const left = Math.min(window.innerWidth - 260, Math.max(18, hoveredCity.x + 18));
+              const top = Math.min(window.innerHeight - 170, Math.max(82, hoveredCity.y - 24));
+              return (
+                <aside className="city-hover-card glass-strong" style={{ left, top }} aria-hidden="true">
+                  <div className="city-hover-head">
+                    <strong>{hoveredCity.name}</strong>
+                    <span>{previews.length || hoveredCity.count} 条念想</span>
+                  </div>
+                  {thumbs.length ? (
+                    <div className="city-hover-thumbs">
+                      {thumbs.map((item) => (
+                        <img key={item.id} src={item.cover} alt="" />
+                      ))}
+                    </div>
+                  ) : null}
+                  {lead ? <p>{lead}</p> : null}
+                </aside>
+              );
+            })() : null}
+
+            {!province && !city && !mapDirty ? (
+              <p className="map-hint glass">
+                <Compass size={13} /> 拖动缩放 · 点城市看美食
+                <span className="heat-scale"><em>少</em><i /><em>多</em></span>
+              </p>
+            ) : null}
           </main>
         ) : page === 'search' ? (
           <div key="search" className="page-enter">
@@ -1207,7 +1836,20 @@ export default function App() {
           </div>
         ) : page === 'profile' ? (
           <div key="profile" className="page-enter">
-            <ProfilePage records={records} onOpen={setSelected} user={user} onLogout={logout} theme={theme} onTheme={changeTheme} online={online} onInstall={installApp} trashCount={trash.length} onOpenTrash={() => setPage('trash')} />
+            <ProfilePage
+              records={records}
+              onOpen={setSelected}
+              onConnect={() => setAddOpen('favorites')}
+              theme={theme}
+              onTheme={changeTheme}
+              online={online}
+              dbOnline={dbOnline}
+              onInstall={installApp}
+              trashCount={trash.length}
+              onOpenTrash={() => setPage('trash')}
+              userLocation={userLocation}
+              onOpenUserLocation={() => setUserLocOpen(true)}
+            />
           </div>
         ) : (
           <div key={page} className="page-enter">
@@ -1215,9 +1857,18 @@ export default function App() {
               page={page}
               records={
                 page === 'recipe'
-                  ? records.filter((r) => r.kind === 'recipe')
+                  ? records.filter((r) => {
+                    const dest = r.analysis?.manualDestination || r.analysis?.destination;
+                    if (dest) return dest === 'recipe';
+                    return r.kind === 'recipe';
+                  })
                   : page === 'inspiration'
-                    ? records.filter((r) => r.kind !== 'recipe' && !r.place)
+                    ? records.filter((r) => {
+                      const dest = r.analysis?.manualDestination || r.analysis?.destination;
+                      if (dest === 'inspiration') return true;
+                      if (dest === 'recipe' || dest === 'place' || dest === 'pending') return false;
+                      return r.kind !== 'recipe' && !r.place;
+                    })
                     : savedRecords
               }
               query={query}
@@ -1230,6 +1881,9 @@ export default function App() {
               onLocate={setLocating}
               onBulkLocate={setBulkTargets}
               onBulkDelete={moveToTrash}
+              onBatchClassify={DEMO_MODE ? null : batchClassify}
+              batchStatus={batchStatus}
+              userLocation={userLocation}
             />
           </div>
         )}
@@ -1240,21 +1894,31 @@ export default function App() {
       <AnimatePresence>
         {selected ? (
           <DetailSheet
+            key={selected.id}
             record={selected}
             onClose={() => setSelected(null)}
             onRelocate={() => { setLocating(selected); setSelected(null); }}
+            onSaveAmapPoi={dbOnline && !DEMO_MODE ? saveAmapPoi : null}
             onAnalyzeRecipe={analyzeRecipe}
+            onAnalyzeContent={DEMO_MODE ? null : analyzeContent}
+            onRetryClassify={DEMO_MODE ? null : retryClassify}
+            onSetDestination={DEMO_MODE ? null : setRecordDestination}
             recipeCached={Boolean(recipeCache[selected.id])}
+            cachedRecipe={recipeCache[selected.id] || null}
           />
         ) : null}
       </AnimatePresence>
       <AnimatePresence>
         {addOpen ? (
           <AddLinkModal
-            cities={cities}
+            initialMode={addOpen === 'favorites' ? 'favorites' : 'batch'}
             existingIds={new Set(records.map((record) => record.id))}
             onClose={() => setAddOpen(false)}
             onAdd={addRecord}
+            onBatchDone={async (summary) => {
+              await refreshFromDb();
+              notify(summary);
+            }}
           />
         ) : null}
       </AnimatePresence>
@@ -1285,7 +1949,31 @@ export default function App() {
         ) : null}
       </AnimatePresence>
       <AnimatePresence>
-        {analyzing ? <RecipeLoading record={analyzing} onClose={() => setAnalyzing(null)} /> : null}
+        {randomOpen ? (
+          <RandomPickSheet
+            records={records}
+            userLocation={userLocation}
+            mapCity={city}
+            mapProvince={province}
+            onOpenLocation={() => setUserLocOpen(true)}
+            onGoMapCity={page === 'map' ? chooseCity : null}
+            onOpenRecord={setSelected}
+            onClose={() => setRandomOpen(false)}
+          />
+        ) : null}
+      </AnimatePresence>
+      <AnimatePresence>
+        {userLocOpen ? (
+          <UserLocationSheet
+            cities={cities}
+            records={records}
+            userLocation={userLocation}
+            onSave={saveUserLocation}
+            onClear={clearUserLocation}
+            onFocusCity={(cityName) => { setPage('map'); chooseCity(cityName); }}
+            onClose={() => setUserLocOpen(false)}
+          />
+        ) : null}
       </AnimatePresence>
       <AnimatePresence>
         {recipeView ? (

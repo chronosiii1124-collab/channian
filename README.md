@@ -2,7 +2,7 @@
 
 把抖音收藏里的探店视频放到城市地图上，把做饭视频留在「在家做」。首次安装时收藏为空，可以扫码导入自己的抖音收藏，也可以直接粘贴聊天分享。无需部署网站或注册馋念账号。
 
-[观看 26 秒演示视频](docs/demo.mp4) · [在线体验地图](https://chronosiii1124-collab.github.io/channian/) · [下载最新本地版源码 ZIP](https://github.com/chronosiii1124-collab/channian/archive/refs/heads/local-install.zip)
+[▶ 在线播放 26 秒演示](https://chronosiii1124-collab.github.io/channian/watch/) · [在线体验地图](https://chronosiii1124-collab.github.io/channian/) · [下载最新本地版源码 ZIP](https://github.com/chronosiii1124-collab/channian/archive/refs/heads/local-install.zip)
 
 **本次新增**　可以把聊天里收到的抖音、小红书链接粘贴进来，单独导入或和抖音收藏一起导入。两种来源可分别设置数量，预览后勾选要保存的内容。相同抖音作品 ID 会自动合并，之后可以按来源查找。首次使用时，点「导入我的收藏」即可开始。点 × 关闭提示后，同一浏览器会记住选择，之后仍可从「收藏 → 加念想」导入。
 

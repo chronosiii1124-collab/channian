@@ -1,5 +1,7 @@
 """Offline smoke tests. Use only a temporary DB and a simulated CLI."""
+import json
 import os
+from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -9,6 +11,27 @@ unittest.addModuleCleanup(sandbox.cleanup)
 os.environ['CHANNIAN_DATA_DIR'] = sandbox.name
 
 import resolver_server as app
+
+
+class BuildTests(unittest.TestCase):
+    def test_installed_app_excludes_demo_content(self):
+        dist = Path(__file__).resolve().parent / 'dist'
+        if not (dist / 'index.html').is_file():
+            self.skipTest('Run npm run build first')
+        self.assertFalse((dist / 'data.json').exists())
+        self.assertFalse((dist / 'data.sample.json').exists())
+        scripts = list((dist / 'assets').glob('*.js'))
+        self.assertTrue(scripts)
+        bundle = b''.join(path.read_bytes() for path in scripts)
+        records = json.loads(Path('public/data.sample.json').read_text(encoding='utf-8'))['records']
+        self.assertFalse(any(str(row['id']).encode() in bundle for row in records))
+
+    def test_static_demo_includes_only_public_records(self):
+        dist = Path(__file__).resolve().parent / 'dist-public'
+        if not (dist / 'index.html').is_file():
+            self.skipTest('Run npm run build:public first')
+        self.assertFalse((dist / 'data.json').exists())
+        self.assertEqual((dist / 'data.sample.json').read_bytes(), Path('public/data.sample.json').read_bytes())
 
 
 class LocalTests(unittest.TestCase):

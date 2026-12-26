@@ -1,4 +1,4 @@
-export const RECIPE_STEPS = {
+export const RECIPE_STEPS = import.meta.env.MODE === 'public' ? {
   '7027807190136278283': {
     note: '演示整理，请按原视频核对用量和火候',
     ingredients: ['米饭', '鸡蛋', '黄豆酱', '土豆', '生菜', '葱'],
@@ -55,4 +55,4 @@ export const RECIPE_STEPS = {
     ],
     tips: ['水量刚过大米即可，焖好后翻拌更均匀。'],
   },
-};
+} : {};

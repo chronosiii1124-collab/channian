@@ -177,7 +177,33 @@ class ChannianStore:
         finally:
             conn.close()
 
+    def imported_sources(self, ids):
+        """Return sources for a page of IDs. Deleted IDs remain present with no sources."""
+        if not ids:
+            return {}
+        placeholders = ','.join('?' for _ in ids)
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f'SELECT id, source, sources_json, trashed_at, tombstoned FROM records WHERE id IN ({placeholders})', ids
+            )
+            return {
+                row['id']: [] if row['trashed_at'] or row['tombstoned']
+                else _dedupe_sources(_json_loads(row['sources_json'], []) or [row['source']])
+                for row in rows
+            }
+        finally:
+            conn.close()
+
     def upsert_record(self, rec, *, skip_existing=False):
+        saved, outcome = self._write_record(rec, skip_existing=skip_existing)
+        return saved, outcome != 'added'
+
+    def import_record(self, rec):
+        """Explicit imports can merge a new source, but never undo a user's deletion."""
+        return self._write_record(rec, import_only=True)
+
+    def _write_record(self, rec, *, skip_existing=False, import_only=False):
         rid = str(rec.get('id') or '').strip()
         if not rid:
             rid = f'item-{int(time.time() * 1000)}'
@@ -186,13 +212,24 @@ class ChannianStore:
         with self.lock:
             conn = self._connect()
             try:
+                conn.execute('BEGIN IMMEDIATE')
                 existing = conn.execute('SELECT * FROM records WHERE id = ?', (rid,)).fetchone()
                 if existing and skip_existing:
-                    return None, True
+                    return None, 'existing'
+                if existing and import_only and (existing['tombstoned'] or existing['trashed_at']):
+                    return None, 'deleted'
                 if existing and not existing['tombstoned']:
                     old_sources = _dedupe_sources(_json_loads(existing['sources_json'], []) or [existing['source']])
                     merged_sources = _dedupe_sources(old_sources + incoming_sources)
+                    if import_only and old_sources == merged_sources:
+                        return self._row_to_record(existing), 'existing'
                     title = existing['title'] or str(rec.get('title') or '')
+                    author = existing['author']
+                    if import_only and '抖音收藏' in incoming_sources:
+                        # A pasted chat link may have only a placeholder instead of the actual title.
+                        if title in ('抖音分享', '无标题作品') and rec.get('title') not in (None, '', '无标题作品'):
+                            title = rec['title']
+                        author = author or str(rec.get('author') or '')[:120]
                     cover = existing['cover'] or str(rec.get('cover') or '')
                     city = existing['city'] or str(rec.get('city') or '')
                     province = existing['province'] or str(rec.get('province') or '')
@@ -201,13 +238,13 @@ class ChannianStore:
                     url = existing['url'] or str(rec.get('url') or '')
                     conn.execute('''
                         UPDATE records
-                        SET title=?, cover=?, city=?, province=?, coord_json=?, place=?, url=?,
+                        SET title=?, author=?, cover=?, city=?, province=?, coord_json=?, place=?, url=?,
                             sources_json=?, trashed_at=NULL, updated_at=?
                         WHERE id=?
-                    ''', (title, cover, city, province, coord_json, place, url, _json_dumps(merged_sources), ts, rid))
+                    ''', (title, author, cover, city, province, coord_json, place, url, _json_dumps(merged_sources), ts, rid))
                     conn.commit()
                     row = conn.execute('SELECT * FROM records WHERE id = ?', (rid,)).fetchone()
-                    return self._row_to_record(row), True
+                    return self._row_to_record(row), 'merged'
 
                 amap_poi_id = str(rec.get('amapPoiId') or '').strip().upper()
                 if not re.fullmatch(r'[A-Z0-9]{10}', amap_poi_id):
@@ -242,7 +279,7 @@ class ChannianStore:
                 conn.execute('UPDATE records SET unread=1, added_order=rowid WHERE id=?', (rid,))
                 conn.commit()
                 row = conn.execute('SELECT * FROM records WHERE id = ?', (rid,)).fetchone()
-                return self._row_to_record(row), False
+                return self._row_to_record(row), 'added'
             finally:
                 conn.close()
 

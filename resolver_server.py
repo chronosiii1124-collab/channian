@@ -1,5 +1,6 @@
 import json
 import base64
+import hashlib
 import os
 import re
 import subprocess
@@ -381,6 +382,8 @@ def _extract_favorite_author(entry):
         for value in related.values():
             if isinstance(value, dict):
                 base = value.get('BaseInfo') or {}
+                if not isinstance(base, dict):
+                    continue
                 nick = str(base.get('Nickname') or '').strip()
                 if nick:
                     return nick[:60]
@@ -388,8 +391,11 @@ def _extract_favorite_author(entry):
 
 
 def _extract_favorite_cover_url(info):
-    cover = (info.get('VideoInfo') or {}).get('Cover') or {}
-    urls = cover.get('UrlList') or []
+    video = info.get('VideoInfo')
+    cover = video.get('Cover') if isinstance(video, dict) else None
+    urls = cover.get('UrlList') if isinstance(cover, dict) else None
+    if not isinstance(urls, list):
+        return ''
     for url in urls:
         if isinstance(url, str) and url.startswith('https://'):
             return url
@@ -401,13 +407,25 @@ ALLOWED_COVER_HOST_SUFFIXES = (
 )
 
 
-def fetch_cover_data_url(cover_url):
+def _allowed_cover_url(cover_url):
     url = str(cover_url or '').strip()
-    if not url:
+    if not url or len(url) > 8192 or re.search(r'[\s\\\x00-\x1f]', url):
         return ''
-    parsed = urllib.parse.urlsplit(url)
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return ''
     host = (parsed.hostname or '').lower()
-    if parsed.scheme != 'https' or not any(host == suffix or host.endswith('.' + suffix) for suffix in ALLOWED_COVER_HOST_SUFFIXES):
+    if parsed.scheme != 'https' or parsed.netloc.lower() not in (host, host + ':443'):
+        return ''
+    if not any(host == suffix or host.endswith('.' + suffix) for suffix in ALLOWED_COVER_HOST_SUFFIXES):
+        return ''
+    return url
+
+
+def fetch_cover_data_url(cover_url):
+    url = _allowed_cover_url(cover_url)
+    if not url:
         return ''
     try:
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'})
@@ -633,7 +651,8 @@ def analyze_food_favorite(data):
         return {'outcome': 'filtered'}
     with SCAN_LOCK:
         if STORE.contains_record(video_id):
-            return {'outcome': 'existing'}
+            # Already collected, e.g. from a chat. Attach provenance without reclassifying it.
+            return _save_import_item({**data, 'id': video_id, 'source': '抖音收藏'})
 
         cover_data = fetch_cover_data_url(cover_url) if cover_url else ''
         cover_hits, cover_supported = (0, 0)
@@ -723,6 +742,121 @@ def manual_import_favorite(data):
     return {'outcome': 'existing' if skipped else 'added', 'record': saved}
 
 
+def _valid_cursor(cursor):
+    return (isinstance(cursor, str) and bool(re.fullmatch(r'[0-9]{1,19}', cursor))
+            and 0 < int(cursor) <= 2**63 - 1)
+
+
+def _favorite_page(count, cursor):
+    """Read one CLI page. No analysis, stored progress, or local exclusions."""
+    if type(count) is not int or not 1 <= count <= 30:
+        raise ValueError('每页收藏条数应为 1 到 30 之间的整数')
+    args = ['user', 'favorites', '--count', str(count)]
+    if cursor != '':
+        if not _valid_cursor(cursor):
+            raise ValueError('收藏分页参数无效')
+        args.extend(['--max-time', cursor])
+    result = douyin_cli(*args)
+    if not isinstance(result, dict) or str(result.get('err_no')) != '0' or not isinstance(result.get('data'), dict):
+        raise RuntimeError('抖音未返回收藏列表')
+    page = result['data']
+    entries = page.get('Items')
+    if entries is None:
+        entries = []
+    if not isinstance(entries, list) or len(entries) > count:
+        raise RuntimeError('抖音返回的收藏分页格式异常，请重试。')
+    items = []
+    seen = set()
+    for entry in entries:
+        info = entry.get('ItemInfo') if isinstance(entry, dict) else None
+        meta = info.get('BaseInfo') if isinstance(info, dict) else None
+        if not isinstance(meta, dict):
+            continue
+        video_id = str(meta.get('Id') or '')
+        if not re.fullmatch(r'[0-9]{15,22}', video_id) or video_id in seen:
+            continue
+        seen.add(video_id)
+        parts = [v.strip() for v in (meta.get('ItemTitle'), meta.get('Desc'), meta.get('Caption'))
+                 if isinstance(v, str) and v.strip()]
+        title = ' '.join(dict.fromkeys(parts))[:500] or '无标题作品'
+        author = _extract_favorite_author(entry)
+        rec = favorite_record(video_id, title, author=author)
+        items.append({
+            'id': video_id, 'title': title, 'author': author,
+            'coverUrl': _extract_favorite_cover_url(info),
+            'city': rec['city'], 'place': rec['place'],
+            'category': rec['analysis'].get('category', ''),
+            'destination': rec['analysis']['destination'],
+        })
+    following = str(page.get('Cursor') or '')
+    has_more = page.get('HasMore') in (True, 1, '1', 'true')
+    if has_more and (not _valid_cursor(following) or following == cursor):
+        raise RuntimeError('抖音收藏翻页未能继续，请稍后重试或减少读取数量。')
+    return items, following if has_more else ''
+
+
+def _chat_identity(url, title, supplied_id):
+    """Use Douyin work IDs where available, otherwise deduplicate locally without resolving URLs."""
+    if url:
+        if len(url) > 1000 or re.search(r'[\s\\\x00-\x1f]', url):
+            raise ValueError('聊天分享链接无效')
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.netloc.lower()
+        if parsed.scheme not in ('http', 'https') or not re.fullmatch(
+            r'(?:[a-z0-9-]+\.)*(?:douyin|iesdouyin|xiaohongshu|xhslink)\.com', host
+        ):
+            raise ValueError('仅支持抖音或小红书的 HTTP/HTTPS 分享链接')
+        video_id = ''
+        url = urllib.parse.urlunsplit((parsed.scheme, host, parsed.path, '', ''))
+        if host.split('.')[-2] in ('douyin', 'iesdouyin'):
+            match = re.search(r'/(?:video|note)/([0-9]{15,22})(?:/|$)', parsed.path)
+            query = urllib.parse.parse_qs(parsed.query)
+            candidate = (query.get('modal_id') or query.get('aweme_id') or [''])[0]
+            if match:
+                video_id = match[1]
+            elif re.fullmatch(r'[0-9]{15,22}', candidate):
+                video_id = candidate
+                url = f'https://www.douyin.com/video/{video_id}'
+        if supplied_id and video_id != supplied_id:
+            raise ValueError('聊天分享链接与作品 ID 不一致')
+        if video_id:
+            return video_id, url
+        # Keep short-link codes case sensitive. Tracking fields do not identify a work.
+        if not parsed.path.rstrip('/'):
+            raise ValueError('请输入具体作品的分享链接')
+        identity = 'url:' + host + parsed.path.rstrip('/')
+    elif supplied_id:
+        return supplied_id, f'https://www.douyin.com/video/{supplied_id}'
+    elif title:
+        identity = 'text:' + ' '.join(title.split())
+    else:
+        raise ValueError('聊天分享缺少内容')
+    return 'chat-' + hashlib.sha256(identity.encode()).hexdigest(), url
+
+
+def _save_import_item(data):
+    source = data.get('source')
+    if source not in ('抖音收藏', '聊天分享'):
+        raise ValueError('请选择抖音收藏或聊天分享')
+    work_id = str(data.get('id') or '').strip()
+    if (source == '抖音收藏' or work_id) and not re.fullmatch(r'[0-9]{15,22}', work_id):
+        raise ValueError('作品 ID 无效')
+    if any(data.get(key) is not None and not isinstance(data[key], str) for key in ('title', 'url')):
+        raise ValueError('作品标题和链接应为文字')
+    title = (data.get('title') or '').strip()
+    if source == '聊天分享':
+        work_id, url = _chat_identity((data.get('url') or '').strip(), title, work_id)
+    else:
+        url = f'https://www.douyin.com/video/{work_id}'
+    record = favorite_record(work_id, title[:500] or '无标题作品', author=data.get('author'),
+                             cover=_allowed_cover_url(data.get('coverUrl')))
+    record.update(url=url, source=source, kind='place')
+    # A text match can suggest a place, but an explicit import does not verify that it is food.
+    record['analysis'].update(destination='pending', reason='按选择收录，尚未确认分类')
+    saved, outcome = STORE.import_record(record)
+    return {'outcome': outcome, 'record': saved} if saved else {'outcome': outcome}
+
+
 # Only commit the latest batch once the client has processed every candidate.
 # Interrupted scans are safe to repeat because saved videos are deduplicated by ID.
 SYNC_LOCK = threading.Lock()
@@ -731,6 +865,14 @@ PENDING_BATCH = {}
 
 def douyin_favorites(data):
     action = data.get('action')
+    if action == 'list_page':
+        items, cursor = _favorite_page(data.get('count'), data.get('cursor', ''))
+        existing = STORE.imported_sources([item['id'] for item in items])
+        for item in items:
+            item['existing'] = item['id'] in existing
+        return {'items': items, 'total': len(items), 'cursor': cursor}
+    if action == 'save_item':
+        return _save_import_item(data)
     if action == 'finish':
         with SYNC_LOCK:
             if not PENDING_BATCH or PENDING_BATCH['id'] != data.get('batchId'):
@@ -772,8 +914,6 @@ def douyin_favorites(data):
     if not CHROME or not os.access(VISION, os.X_OK):
         raise ValueError('自动筛选需要 Chrome 和 macOS 视觉工具，请检查安装。')
     cursor = str(data.get('cursor') or '')
-    if cursor and not re.fullmatch(r'[0-9]{1,19}', cursor):
-        raise ValueError('收藏分页参数无效')
 
     incremental = bool(data.get('incremental', action == 'sync' and not cursor))
     max_pages = int(data.get('maxPages') or (5 if incremental else 1))
@@ -782,7 +922,6 @@ def douyin_favorites(data):
     prev_state = STORE.get_setting('douyin_sync_state') or {}
     watermark_id = str(prev_state.get('newestVideoId') or '') if incremental else ''
 
-    existing_ids = set(STORE.get_existing_ids().keys())
     seen_ids = set()
     candidates = []
     total_scanned = 0
@@ -793,24 +932,12 @@ def douyin_favorites(data):
     next_cursor = cursor
 
     for _ in range(max_pages):
-        args = ['user', 'favorites', '--count', '30']
-        if next_cursor:
-            args += ['--max-time', next_cursor]
-        result = douyin_cli(*args)
-        if str(result.get('err_no')) != '0' or not isinstance(result.get('data'), dict):
-            raise RuntimeError('抖音未返回收藏列表')
-        page = result['data']
+        items, next_cursor = _favorite_page(30, next_cursor)
+        existing = STORE.imported_sources([item['id'] for item in items])
         pages_fetched += 1
-        page_entries = page.get('Items') or []
-        if not page_entries:
-            next_cursor = ''
-            break
-
-        for entry in page_entries:
-            info = entry.get('ItemInfo') or {}
-            meta = info.get('BaseInfo') or {}
-            video_id = str(meta.get('Id') or '')
-            if not re.fullmatch(r'[0-9]{15,22}', video_id) or video_id in seen_ids:
+        for item in items:
+            video_id = item['id']
+            if video_id in seen_ids:
                 continue
             seen_ids.add(video_id)
             if not newest_video_id and not cursor:
@@ -819,28 +946,13 @@ def douyin_favorites(data):
                 reached_watermark = True
                 break
             total_scanned += 1
-            parts = [v.strip() for v in (meta.get('ItemTitle'), meta.get('Desc'), meta.get('Caption')) if isinstance(v, str) and v.strip()]
-            title = ' '.join(dict.fromkeys(parts))[:500] or '无标题作品'
-            if video_id in existing_ids:
-                existing_skipped += 1
-                continue
-            author = _extract_favorite_author(entry)
-            cover_url = _extract_favorite_cover_url(info)
-            rec = favorite_record(video_id, title, author=author)
-            candidates.append({
-                'id': video_id,
-                'title': title,
-                'author': author,
-                'coverUrl': cover_url,
-                'city': rec.get('city') or '',
-                'place': rec.get('place') or '',
-                'category': (rec.get('analysis') or {}).get('category') or '',
-                'destination': (rec.get('analysis') or {}).get('destination') or 'pending',
-            })
-
-        following = str(page.get('Cursor') or '')
-        has_more = bool(page.get('HasMore')) and bool(following) and following not in ('0', next_cursor)
-        next_cursor = following if has_more else ''
+            if video_id in existing:
+                sources = existing[video_id]
+                if '聊天分享' not in sources or '抖音收藏' in sources:
+                    existing_skipped += 1
+                    continue
+                item['existing'] = True
+            candidates.append(item)
         if reached_watermark or not next_cursor:
             break
 

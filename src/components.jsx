@@ -375,9 +375,13 @@ export function DetailSheet({
   const sources = record.sources?.length ? record.sources : [record.source || '收藏'];
   const dest = record.analysis?.manualDestination || record.analysis?.destination;
 
-  function openDouyin() {
-    const web = record.url || `https://www.douyin.com/video/${record.id}`;
-    if (!/^\d+$/.test(String(record.id)) || !isMobile()) {
+  const numericId = /^\d+$/.test(String(record.id));
+  const web = /^https?:\/\//i.test(record.url) ? record.url : numericId ? `https://www.douyin.com/video/${record.id}` : '';
+  const douyin = /^https?:\/\/(?:[\w-]+\.)*(?:douyin|iesdouyin)\.com\//i.test(web);
+  const xhs = /^https?:\/\/(?:[\w-]+\.)*(?:xiaohongshu|xhslink)\.com\//i.test(web);
+
+  function openSource() {
+    if (!douyin || !numericId || !isMobile()) {
       window.open(web, '_blank', 'noopener,noreferrer');
       return;
     }
@@ -397,7 +401,7 @@ export function DetailSheet({
 
   async function copyLink() {
     try {
-      await navigator.clipboard.writeText(record.url);
+      await navigator.clipboard.writeText(web);
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     } catch {
@@ -491,10 +495,10 @@ export function DetailSheet({
             ) : null}
 
             <div className="detail-actions">
-              <button className={record.kind === 'recipe' ? 'ghost' : 'primary'} onClick={openDouyin}>
+              {web && <button className={record.kind === 'recipe' ? 'ghost' : 'primary'} onClick={openSource}>
                 <ExternalLink size={15} />
-                去抖音看
-              </button>
+                {douyin ? '去抖音看' : xhs ? '去小红书看' : '打开原链接'}
+              </button>}
               {place || record.amapPoiId ? (
                 <button className="ghost" onClick={() => openAmap()}>
                   <Navigation size={15} />
@@ -519,10 +523,10 @@ export function DetailSheet({
                   改地点
                 </button>
               ) : null}
-              <button className="ghost" onClick={copyLink}>
+              {web && <button className="ghost" onClick={copyLink}>
                 {copied ? <Check size={15} /> : <Copy size={15} />}
                 {copied ? '已复制' : '复制链接'}
-              </button>
+              </button>}
             </div>
             {lookingUp ? <PlaceLookup record={record} onSave={onSaveAmapPoi} onClose={() => setLookingUp(false)} /> : null}
             {editingBranch ? (
@@ -553,10 +557,10 @@ export function DetailSheet({
               />
             )}
 
-            <p className="detail-hint">
+            {douyin && numericId && <p className="detail-hint">
               <Smartphone size={12} />
               手机端优先唤起抖音，打不开则切回网页版
-            </p>
+            </p>}
           </div>
         </div>
       </motion.article>

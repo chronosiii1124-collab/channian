@@ -1,6 +1,8 @@
+import ImportPanel from './ImportPanel';
 import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
+  Bookmark,
   Check,
   ClipboardPaste,
   Layers,
@@ -26,260 +28,13 @@ function extractVideoId(url) {
   return match ? match[1] : '';
 }
 
-function formatSyncTime(iso) {
-  if (!iso) return '尚未同步';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function destLabel(dest) {
-  if (dest === 'recipe') return '菜谱';
-  if (dest === 'place') return '探店';
-  if (dest === 'inspiration') return '灵感';
-  return '待定';
-}
-
-function FavoriteImport({ onBatchDone }) {
-  const [page, setPage] = useState(null);
-  const [syncState, setSyncState] = useState(null);
-  const [metaCaps, setMetaCaps] = useState({ amap: false, deepseek: false });
-  const [progress, setProgress] = useState('');
-  const [ready, setReady] = useState(null);
-  const [qr, setQr] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
-  const [reviewList, setReviewList] = useState([]);
-  const [importingId, setImportingId] = useState('');
-
-  useEffect(() => {
-    fetch('/api/douyin/favorites', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'status' }),
-    })
-      .then((r) => r.json())
-      .then((data) => {
-        if (data?.ok) {
-          setReady({ cli: data.cliReady, vision: data.visionReady });
-          setSyncState(data.syncState || null);
-          setMetaCaps({
-            amap: Boolean(data.amapConfigured),
-            deepseek: Boolean(data.deepseekConfigured),
-          });
-        }
-      })
-      .catch(() => setMessage('无法读取本机服务状态，请重新启动馋念。'));
-  }, []);
-
-  async function request(action, fields = {}) {
-    setBusy(true);
-    setMessage('');
-    try {
-      const response = await fetch('/api/douyin/favorites', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, ...fields }),
-      });
-      const data = await response.json();
-      if (!response.ok || !data.ok) throw new Error(data.error || '读取失败');
-      if (action === 'sync' || action === 'preview') {
-        const counts = { added: 0, fastTrack: 0, fallback: 0, existing: data.existingSkipped || 0, unavailable: 0, unconfirmed: 0, filtered: 0 };
-        const pendingReview = [];
-        setPage(null);
-        let scanned = 0;
-        try {
-          for (const item of [...data.items].reverse()) {
-            setProgress(`新候选 ${data.items.length} 条，封面/画面检查 ${++scanned}/${data.items.length}…`);
-            const res = await fetch('/api/douyin/favorites', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                action: 'analyze',
-                id: item.id,
-                title: item.title,
-                author: item.author || '',
-                coverUrl: item.coverUrl || '',
-              }),
-            });
-            const result = await res.json();
-            if (!res.ok || !result.ok) throw new Error(result.error || '画面检查失败');
-            counts[result.outcome] = (counts[result.outcome] || 0) + 1;
-            if (result.fastTrack) counts.fastTrack++;
-            if (result.fallback) counts.fallback++;
-            if ((result.outcome === 'unconfirmed' || result.outcome === 'unavailable') && result.candidate) {
-              pendingReview.push({ ...result.candidate, outcome: result.outcome });
-            }
-          }
-          if (data.batchId) {
-            const done = await fetch('/api/douyin/favorites', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'finish', batchId: data.batchId }),
-            });
-            const result = await done.json();
-            if (!done.ok || !result.ok) throw new Error(result.error || '未能保存同步进度');
-            setSyncState(result.syncState);
-          }
-        } finally {
-          if (counts.added) await onBatchDone(`自动收藏了 ${counts.added} 条美食视频`);
-          setProgress('');
-        }
-        setPage(data);
-        if (pendingReview.length) {
-          setReviewList((prev) => {
-            const seen = new Set(prev.map((x) => x.id));
-            return [...pendingReview.filter((x) => !seen.has(x.id)), ...prev];
-          });
-        }
-        const fastNote = counts.fastTrack ? `（含封面秒过 ${counts.fastTrack} 条` + (counts.fallback ? `、封面兜底 ${counts.fallback} 条` : '') + '）' : (counts.fallback ? `（含封面兜底 ${counts.fallback} 条）` : '');
-        const watermarkNote = data.reachedWatermark ? '已追平至上次同步点。' : '';
-        setMessage(
-          `${watermarkNote}本次扫描 ${data.pagesFetched || 1} 页共 ${data.total} 条收藏，待检查作品 ${data.items.length} 条；新增 ${counts.added} 条${fastNote}，已有跳过 ${counts.existing} 条，待人工确认 ${counts.unconfirmed + counts.unavailable} 条。`
-        );
-      } else if (data.qr) {
-        setQr(data.qr);
-        setMessage('请用抖音扫一扫，在手机确认后点「我已扫码确认」。');
-      } else if (data.authorized) {
-        setQr('');
-        setMessage('已连接，可以同步抖音收藏。');
-      } else {
-        setMessage('尚未确认，请在抖音确认后重试。');
-      }
-    } catch (error) {
-      setMessage(error.message || '请求失败，请重试。');
-    } finally {
-      setBusy(false);
-    }
+export default function AddLinkModal({ initialMode, existingIds, onClose, onAdd, onBatchDone, onImported, onView, onBusy }) {
+  const [importing, setImporting] = useState(false);
+  function lockImport(value) {
+    setImporting(value);
+    onBusy(value);
   }
-
-  async function handleManualImport(candidate) {
-    setImportingId(candidate.id);
-    try {
-      const res = await fetch('/api/douyin/favorites', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'manual_import',
-          id: candidate.id,
-          title: candidate.title,
-          author: candidate.author || '',
-          cover: candidate.cover || '',
-          coverUrl: candidate.coverUrl || '',
-          destination: candidate.destination || '',
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || '补录失败');
-      setReviewList((prev) => prev.filter((item) => item.id !== candidate.id));
-      await onBatchDone(`已手动补录「${candidate.title.slice(0, 18)}」`);
-    } catch (error) {
-      setMessage(error.message || '手动补录失败');
-    } finally {
-      setImportingId('');
-    }
-  }
-
-  async function handleManualImportAll() {
-    if (!reviewList.length || busy) return;
-    setBusy(true);
-    let added = 0;
-    try {
-      for (const candidate of [...reviewList]) {
-        setImportingId(candidate.id);
-        const res = await fetch('/api/douyin/favorites', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'manual_import',
-            id: candidate.id,
-            title: candidate.title,
-            author: candidate.author || '',
-            cover: candidate.cover || '',
-            coverUrl: candidate.coverUrl || '',
-            destination: candidate.destination || '',
-          }),
-        });
-        const data = await res.json();
-        if (res.ok && data.ok) {
-          if (data.outcome === 'added') added++;
-          setReviewList((prev) => prev.filter((item) => item.id !== candidate.id));
-        }
-      }
-      if (added) await onBatchDone(`已批量补录 ${added} 条收藏`);
-    } finally {
-      setImportingId('');
-      setBusy(false);
-    }
-  }
-
-  return <section className="add-form">
-    {ready && !ready.cli && <p role="alert">未找到官方抖音 CLI。请运行 python3 install.py --with-douyin 并重启服务。</p>}
-    {ready && !ready.vision && <p role="alert">自动筛选需要 macOS、Chrome 和已编译的视觉工具。可先粘贴链接。</p>}
-    <p>扫码授权前请阅读<a href="https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/microapp/86028a46-aa98-44d8-96eb-7b6add11cbe9.html" target="_blank" rel="noreferrer">抖音 CLI 使用说明</a>。仅在此电脑上连接自己的账号。点击同步会读取最近最多 5 页收藏。</p>
-    <p>同步新收藏时，凡是文案未明确指向美食的作品，都会抽取视频画面判断。画面证据不足或读取失败时留待确认。</p>
-    <div className="fav-sync-meta">
-      <span>上次同步：{formatSyncTime(syncState?.lastSyncAt)}</span>
-      {metaCaps.deepseek && <span className="fav-cap-tag">AI 分类已就绪</span>}
-      {metaCaps.amap && <span className="fav-cap-tag">高德找店已就绪</span>}
-    </div>
-    <div className="detail-actions">
-      <button className="ghost" disabled={busy || !ready?.cli} onClick={() => request('authorize')}>{qr ? '重新获取二维码' : '连接抖音'}</button>
-      <button className="primary" disabled={busy || !ready?.cli || !ready?.vision || !!qr} onClick={() => request('sync', { incremental: true, maxPages: 5 })}>一键同步新收藏</button>
-      {page?.cursor && (
-        <button className="ghost" disabled={busy} onClick={() => request('sync', { incremental: false, cursor: page.cursor, maxPages: 1 })}>
-          翻看更早收藏
-        </button>
-      )}
-    </div>
-    {qr && <div className="fav-qr-box">
-      <img src={qr} alt="请用抖音扫一扫确认授权" width="180" />
-      <button className="ghost" disabled={busy} onClick={() => request('complete')}>我已扫码确认</button>
-    </div>}
-    <div role="status" className="fav-sync-status">{busy ? progress || '处理中…' : message}</div>
-    {reviewList.length > 0 && (
-      <div className="fav-review-box">
-        <div className="fav-review-head">
-          <strong>待人工确认 / 补录（{reviewList.length}）</strong>
-          <button className="ghost" disabled={busy || Boolean(importingId)} onClick={handleManualImportAll}>全部手动入库</button>
-        </div>
-        <div className="fav-review-list">
-          {reviewList.map((item) => (
-            <div key={item.id} className="fav-review-card">
-              {(item.cover || item.coverUrl) ? (
-                <img className="fav-review-cover" src={item.cover || item.coverUrl} alt="" />
-              ) : (
-                <div className="fav-review-cover fav-review-cover-empty">无图</div>
-              )}
-              <div className="fav-review-info">
-                <div className="fav-review-title">{item.title}</div>
-                <div className="fav-review-badges">
-                  <span className="fav-badge">{destLabel(item.destination)}</span>
-                  {item.city && <span className="fav-badge">{item.city}</span>}
-                  {item.place && <span className="fav-badge">{item.place}</span>}
-                  {item.category && <span className="fav-badge">{item.category}</span>}
-                  <span className="fav-badge fav-badge-warn">{item.note || (item.outcome === 'unavailable' ? '视频不可读' : '画面未确认')}</span>
-                </div>
-                {item.author && <div className="fav-review-author">作者：{item.author}</div>}
-              </div>
-              <button
-                className="ghost fav-review-btn"
-                disabled={busy || importingId === item.id}
-                onClick={() => handleManualImport(item)}
-              >
-                {importingId === item.id ? '入库中…' : '手动入库'}
-              </button>
-            </div>
-          ))}
-        </div>
-      </div>
-    )}
-  </section>;
-}
-
-export default function AddLinkModal({ initialMode, existingIds, onClose, onAdd, onBatchDone }) {
-  const [mode, setMode] = useState(initialMode || 'batch');
+  const [mode, setMode] = useState(initialMode || 'favorites');
   const [text, setText] = useState('');
   const [source, setSource] = useState('聊天分享');
   const [result, setResult] = useState(null);
@@ -520,7 +275,7 @@ export default function AddLinkModal({ initialMode, existingIds, onClose, onAdd,
   }
 
   return (
-    <motion.div className="sheet-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}>
+    <motion.div className="sheet-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={importing ? undefined : onClose}>
       <motion.section
         className="add-modal glass-strong"
         role="dialog"
@@ -532,7 +287,7 @@ export default function AddLinkModal({ initialMode, existingIds, onClose, onAdd,
         transition={{ type: 'spring', stiffness: 300, damping: 30 }}
         onClick={(event) => event.stopPropagation()}
       >
-        <button className="detail-close" onClick={onClose} aria-label="关闭">
+        <button className="detail-close" disabled={importing} onClick={onClose} aria-label="关闭">
           <X size={17} />
         </button>
 
@@ -541,26 +296,17 @@ export default function AddLinkModal({ initialMode, existingIds, onClose, onAdd,
             <h2>收进馋念</h2>
 
             <div className="inbox-tabs" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'batch'}
-                className={mode === 'batch' ? 'active' : ''}
-                onClick={() => { setMode('batch'); setError(''); }}
-              >
-                <Layers size={13} /> 批量粘贴
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'single'}
-                className={mode === 'single' ? 'active' : ''}
-                onClick={() => { setMode('single'); setError(''); }}
-              >
-                <Link2 size={13} /> 单条链接
-              </button>
-              <button type="button" role="tab" aria-selected={mode === 'favorites'} className={mode === 'favorites' ? 'active' : ''}
-                onClick={() => setMode('favorites')}>抖音收藏</button>
+              {[
+                ['favorites', '收藏与聊天', Bookmark],
+                ['batch', '批量粘贴', Layers],
+                ['single', '单条链接', Link2],
+              ].map(([key, label, Icon]) => (
+                <button key={key} type="button" role="tab" disabled={importing || ingesting}
+                  aria-selected={mode === key} className={mode === key ? 'active' : ''}
+                  onClick={() => { setMode(key); setError(''); }}>
+                  <Icon size={13} /> {label}
+                </button>
+              ))}
             </div>
 
             {mode !== 'favorites' && <div className="add-source-row" role="group" aria-label="来源渠道">
@@ -580,7 +326,7 @@ export default function AddLinkModal({ initialMode, existingIds, onClose, onAdd,
               </div>
             </div>}
 
-            {mode === 'favorites' ? <FavoriteImport onBatchDone={onBatchDone} /> : mode === 'batch' ? (
+            {mode === 'favorites' ? <ImportPanel onBatchDone={onBatchDone} onImported={onImported} onBusy={lockImport} onView={onView} /> : mode === 'batch' ? (
               <div className="inbox-batch">
                 <div className="inbox-field-head">
                   <span>粘贴分享口令、聊天记录或想吃的店（支持多条）</span>

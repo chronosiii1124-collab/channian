@@ -1,0 +1,132 @@
+.add-modal-inner .inbox-tabs button {
+  min-width: 0;
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+.add-modal-inner .imp-panel {
+  --accent-bg: color-mix(in srgb, var(--amber) 9%, var(--surface));
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin-top: 4px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.imp-panel fieldset {
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: none;
+}
+.imp-panel small {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.imp-part {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  padding: 15px 0 4px;
+}
+.imp-part + .imp-part { margin-top: 11px; }
+.imp-line, .imp-line span, .imp-link, .imp-part label, .imp-review, .imp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.imp-line, .imp-actions { justify-content: space-between; flex-wrap: wrap; }
+.imp-line span, .imp-part label { font-size: 13px; }
+.imp-panel button { cursor: pointer; }
+.imp-panel button:disabled, .imp-panel fieldset:disabled button { opacity: .5; cursor: default; }
+.imp-panel .imp-link, .imp-panel a {
+  border: 0;
+  background: transparent;
+  font-size: inherit;
+  color: var(--amber);
+}
+.imp-panel .imp-link { padding: 3px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.imp-panel :is(.imp-link, a):hover { text-decoration: underline; }
+.imp-sources, .imp-method, .imp-range {
+  display: grid;
+  gap: 7px;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+}
+.imp-sources button, .imp-method button, .imp-range button {
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  padding: 8px 4px;
+  font-size: 13px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.imp-sources button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 12px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.imp-sources button span {
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.imp-sources [aria-pressed="true"] span { background: var(--amber); color: var(--surface); }
+.imp-panel [aria-pressed="true"] {
+  background: var(--accent-bg);
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 65%, transparent);
+  font-weight: 600;
+}
+.imp-panel [aria-pressed]:enabled:hover { border-color: var(--amber); }
+.imp-range { grid-template-columns: repeat(5, minmax(0,1fr)); gap: 5px; }
+.imp-range button { font-size: 12px; }
+.imp-count { grid-column: 1/-1; margin-top: 3px; }
+.imp-panel :is(textarea, input[type="number"], select) {
+  font: inherit;
+  background: color-mix(in srgb, var(--surface-soft) 42%, var(--surface));
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  padding: 7px 9px;
+}
+.imp-panel textarea { width: 100%; font-size: 13px; line-height: 1.5; resize: vertical; }
+.imp-panel input[type="number"] { width: 115px; }
+.imp-panel input[type="checkbox"] { margin: 0; accent-color: var(--amber); width: 15px; height: 15px; flex-shrink: 0; }
+.imp-panel select { font-size: 12px; }
+.imp-qr, .imp-summary { display: grid; justify-items: center; text-align: center; gap: 8px; }
+.imp-qr img { border-radius: 9px; border: 6px solid white; }
+.imp-summary {
+  padding: 20px 12px;
+  background: color-mix(in srgb, var(--mint) 8%, var(--surface));
+  color: var(--mint);
+  border-radius: 12px;
+  font-size: 18px;
+}
+.imp-list {
+  overflow-y: auto;
+  max-height: min(36dvh, 320px);
+  border-block: 1px solid var(--line);
+}
+.imp-list label, .imp-review { display: flex; align-items: center; gap: 10px; padding: 11px 3px; }
+.imp-list label { cursor: pointer; }
+.imp-list label:hover { background: var(--accent-bg); }
+.imp-list > * + * { border-top: 1px solid var(--line); }
+.imp-list span { display: grid; gap: 3px; min-width: 0; flex-grow: 1; overflow-wrap: anywhere; }
+.imp-list strong { font-size: 13px; line-height: 1.5; }
+.imp-review img { width: 46px; height: 60px; object-fit: cover; border-radius: 6px; }
+.imp-panel .imp-next, .imp-actions .primary { justify-content: center; min-height: 43px; }
+.imp-actions .primary { flex: 1; }
+.imp-panel .auth-error { margin: 0; color: var(--amber); font-size: 13px; overflow-wrap: anywhere; }
+@media (max-width: 430px) {
+  .add-modal-inner .inbox-tabs svg { display: none; }
+  .imp-sources button { padding: 11px 7px; font-size: 13px; gap: 4px; }
+  .imp-range button { padding-inline: 1px; }
+}

@@ -47,8 +47,7 @@ const LOCATION_KEY = 'channian-location-overrides-v1';
 const USER_LOCATION_KEY = 'channian-user-location-v1';
 const TRASH_KEY = 'channian-trash-v1';
 const TOMBSTONE_KEY = 'channian-tombstones-v1';
-const DEMO_MODE = new URLSearchParams(window.location.search).get('demo') === '1'
-  || String(import.meta.env.VITE_DATA_FILE || '').includes('data.sample.json');
+const DEMO_MODE = import.meta.env.MODE === 'public';
 const CONNECT_DOUYIN = !DEMO_MODE && new URLSearchParams(window.location.search).get('connect') === 'douyin';
 const ASSET_BASE = import.meta.env.BASE_URL || '/';
 const asset = (name) => `${ASSET_BASE}${String(name).replace(/^\/+/, '')}`;
@@ -235,6 +234,17 @@ function SearchPage({ query, setQuery, records, recent = [], onRemember, onOpen,
   );
 }
 
+const IMPORT_HINT_KEY = 'channian-import-hint-dismissed-v1';
+
+function FirstImport({ onStart, onDismiss }) {
+  return (
+    <section className="first-import glass-strong" aria-label="收藏导入提示">
+      <button type="button" onClick={onStart}><Plus size={16} /> 导入我的收藏</button>
+      <button type="button" aria-label="关闭导入提示" onClick={onDismiss}><X size={16} /></button>
+    </section>
+  );
+}
+
 function CollectionPage({
   page,
   records,
@@ -244,6 +254,7 @@ function CollectionPage({
   filterLabel,
   onClearFilter,
   onAdd,
+  onDismissHint,
   pendingRecords = [],
   onLocate,
   onBulkLocate,
@@ -276,6 +287,9 @@ function CollectionPage({
 
   const filters = [
     { key: 'all', label: '全部' },
+    ...(!DEMO_MODE && page === 'saved' ? ['抖音收藏', '聊天分享']
+      .filter((source) => records.some((r) => matches(r, source)))
+      .map((source) => ({ key: source, label: source })) : []),
     ...(page === 'saved' && userLocation?.city ? [{ key: 'local', label: userLocation.city }] : []),
     { key: 'city', label: '有城市' },
     { key: 'pending', label: '地点待定' },
@@ -286,6 +300,7 @@ function CollectionPage({
   ];
 
   function matches(record, key) {
+    if (key === '抖音收藏' || key === '聊天分享') return record.source === key || record.sources?.includes(key);
     if (key === 'local') return matchesUserCity(record, userLocation);
     if (key === 'city') return Boolean(record.city);
     if (key === 'pending') return !record.city;
@@ -305,7 +320,7 @@ function CollectionPage({
   );
 
   const pendingIds = new Set(pendingRecords.map((record) => record.id));
-  const showPending = page === 'inspiration' && !query.trim() && pendingRecords.length > 0 && (filter === 'all' || filter === 'pending');
+  const showPending = !DEMO_MODE && page === 'inspiration' && !query.trim() && pendingRecords.length > 0 && (filter === 'all' || filter === 'pending');
   const otherRecords = showPending ? filtered.filter((record) => !pendingIds.has(record.id)) : filtered;
 
   const groupedByCity = useMemo(() => {
@@ -380,9 +395,9 @@ function CollectionPage({
         </div>
         <div className="page-actions">
           <SearchBox value={query} onChange={setQuery} />
-          <button className="ghost small" onClick={() => { setManage((value) => !value); setChecked(new Set()); }}>
+          {!DEMO_MODE && <button className="ghost small" onClick={() => { setManage((value) => !value); setChecked(new Set()); }}>
             {manage ? '完成' : '批量整理'}
-          </button>
+          </button>}
           {onAdd ? (
             <button className="primary small" onClick={onAdd}>
               <Plus size={15} /> 加念想
@@ -537,7 +552,11 @@ function CollectionPage({
           ) : null}
         </>
       ) : (
-        <EmptyState icon="🫧" title="这里还是空的" text={page === 'saved' && !records.length ? '点「加念想」连接抖音或粘贴链接。' : '去地图上点一个省份，或者换个关键词试试。'} />
+        page === 'saved' && !records.length && !filterLabel && !query && onAdd
+          ? (onDismissHint
+            ? <FirstImport onStart={onAdd} onDismiss={onDismissHint} />
+            : <EmptyState title="还没有收藏" text="随时点「加念想」导入抖音收藏或聊天分享。" />)
+          : <EmptyState title="这里还是空的" text="去地图上点一个省份，或者换个关键词试试。" />
       )}
     </main>
   );
@@ -575,10 +594,10 @@ function ProfilePage({ records, onOpen, onConnect, theme, onTheme, online, dbOnl
       </header>
       {!DEMO_MODE && <section className="account glass">
         <div className="account-info">
-          <h3>抖音收藏</h3>
-          <p>使用这台电脑上的抖音 CLI 授权并同步。</p>
+          <h3>收藏与聊天</h3>
+          <p>选择要导入的内容，分别设置条数。</p>
         </div>
-        <button className="primary small" onClick={onConnect}>连接抖音</button>
+        <button className="primary small" onClick={onConnect}>选择导入</button>
       </section>}
 
       <section className="stat-grid">
@@ -640,6 +659,7 @@ function ProfilePage({ records, onOpen, onConnect, theme, onTheme, online, dbOnl
             <LocateFixed size={16} /> {userLocation?.city ? '切换' : '去定位'}
           </button>
         </div>
+        {!DEMO_MODE && <>
         <div className="settings-row install-row">
           <div>
             <h3>安装到主屏幕</h3>
@@ -677,10 +697,11 @@ function ProfilePage({ records, onOpen, onConnect, theme, onTheme, online, dbOnl
             <Download size={16} /> 导出 JSON
           </button>
         </div>
+        </>}
         <div className="settings-row">
           <div>
             <h3>数据说明</h3>
-            <p>封面、标题和链接来自本机采集；城市为文字线索，未核实门店坐标。</p>
+            <p>{DEMO_MODE ? '这里展示公开样例。安装本地版后，使用自己的抖音收藏。' : '封面、标题和链接来自本机采集。城市来自文字线索，门店坐标需核实。'}</p>
           </div>
           <Database size={20} className="muted-icon" />
         </div>
@@ -689,7 +710,7 @@ function ProfilePage({ records, onOpen, onConnect, theme, onTheme, online, dbOnl
             <h3>关于收藏的 {records.length} 条</h3>
             <p>
               {DEMO_MODE
-                ? '公开样例：30 条，覆盖 20 个城市、地点待定和在家做；自动识别需本地版。'
+                ? '你可以浏览城市、地点待定和在家做。自动识别需要本地版。'
                 : '首次使用时可连接抖音，也可以粘贴单条或批量链接。'}
             </p>
           </div>
@@ -697,7 +718,7 @@ function ProfilePage({ records, onOpen, onConnect, theme, onTheme, online, dbOnl
             看一条 <ArrowUpRight size={15} />
           </button>
         </div>
-        <ModelConnections />
+        {!DEMO_MODE && <ModelConnections />}
       </section>
     </main>
   );
@@ -739,7 +760,7 @@ export default function App() {
   useEffect(() => {
     const previous = lastDetail.current;
     lastDetail.current = selected;
-    if (!previous?.unread || previous.id === selected?.id) return;
+    if (DEMO_MODE || !previous?.unread || previous.id === selected?.id) return;
     async function markRead() {
       await modelRequest('/api/records/patch', { id: previous.id, fields: { unread: false } });
       const mark = (row) => row.id === previous.id ? { ...row, unread: false } : row;
@@ -775,6 +796,14 @@ export default function App() {
   });
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
+  const [hintDismissed, setHintDismissed] = useState(() => readStored(IMPORT_HINT_KEY, false));
+  function dismissHint() {
+    setHintDismissed(true);
+    try { localStorage.setItem(IMPORT_HINT_KEY, 'true'); } catch { /* 仅本次隐藏 */ }
+  }
+
+  const importBusy = useRef(false);
+  const [collectionRevision, setCollectionRevision] = useState(0);
   const [addOpen, setAddOpen] = useState(CONNECT_DOUYIN ? 'favorites' : false);
   const [cities, setCities] = useState([]);
   const shelfRef = useRef(null);
@@ -790,7 +819,12 @@ export default function App() {
         if (userLocOpen) { setUserLocOpen(false); return; }
         if (recipeView) { setRecipeView(null); return; }
         if (randomOpen) { setRandomOpen(false); return; }
-        if (addOpen) { setAddOpen(false); return; }
+        if (addOpen) {
+          if (importBusy.current) return;
+          setAddOpen(false);
+          refreshFromDb();
+          return;
+        }
         if (locating) { setLocating(null); return; }
         if (bulkTargets.length) { setBulkTargets([]); return; }
         if (selected) { setSelected(null); return; }
@@ -862,28 +896,42 @@ export default function App() {
       if (rec.analysis) analysisMap[rec.id] = rec.analysis;
     }
     setContentAnalysis(analysisMap);
-    if (snap.recipes && typeof snap.recipes === 'object') {
-      setRecipeCache((prev) => ({ ...prev, ...snap.recipes }));
-    }
-    if (snap.userLocation) {
-      setUserLocation(snap.userLocation);
-      localStorage.setItem(USER_LOCATION_KEY, JSON.stringify(snap.userLocation));
-    }
+    setRecipeCache(snap.recipes || {});
+    setUserLocation(snap.userLocation || null);
     setDbOnline(true);
+  }
+
+  const snapshotRevision = useRef(0);
+  function showImported(record) {
+    if (!record?.id) return;
+    snapshotRevision.current++;
+    setData((rows) => [record, ...(rows || []).filter((row) => row.id !== record.id)]);
   }
 
   async function refreshFromDb() {
     if (DEMO_MODE) return false;
+    const revision = ++snapshotRevision.current;
     try {
       const res = await fetch('/api/records');
       const snap = await res.json();
-      if (!res.ok || !snap?.ok) return false;
+      if (!res.ok || !snap?.ok || revision !== snapshotRevision.current) return false;
       applyDbSnapshot(snap);
       return true;
     } catch {
       return false;
     }
   }
+
+  useEffect(() => {
+    if (DEMO_MODE || !dbOnline) return;
+    const refresh = () => { if (!document.hidden) refreshFromDb(); };
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [dbOnline]);
 
   function postDb(path, body) {
     if (DEMO_MODE || !dbOnline) return;
@@ -959,8 +1007,10 @@ export default function App() {
     [records],
   );
 
+  const appliedInitialRoute = useRef(false);
   useEffect(() => {
-    if (!data) return;
+    if (!data || appliedInitialRoute.current) return;
+    appliedInitialRoute.current = true;
     const params = new URLSearchParams(window.location.search);
     const wantedProvince = params.get('province');
     const wantedCity = params.get('city');
@@ -1099,6 +1149,10 @@ export default function App() {
   }
 
   function changePage(next) {
+    if (next === 'saved') {
+      setQuery('');
+      if (dbOnline) refreshFromDb();
+    }
     setPage(next);
     setPageFilter(null);
     if (next !== 'map') {
@@ -1286,7 +1340,8 @@ export default function App() {
   }
 
   async function analyzeRecipe(record, recipeText = record.title) {
-    let recipe = recipeCache[record.id] || RECIPE_STEPS[record.id];
+    let recipe = DEMO_MODE ? RECIPE_STEPS[record.id] : recipeCache[record.id];
+    if (DEMO_MODE && !recipe) return;
     if (!recipe) {
       try {
         const result = await modelRequest('/api/recipe', { recipeText });
@@ -1539,7 +1594,7 @@ export default function App() {
               <button className="brand glass" onClick={resetMap}>
                 <span>
                   馋念
-                  <small>{DEMO_MODE ? '30 条样例' : '城市觅食地图'}</small>
+                  <small>{DEMO_MODE ? records.length + ' 条样例' : '城市觅食地图'}</small>
                 </span>
               </button>
 
@@ -1805,7 +1860,9 @@ export default function App() {
               );
             })() : null}
 
-            {!province && !city && !mapDirty ? (
+            {!DEMO_MODE && !hintDismissed && !records.length && !province && !city && !mapFocus && !query && !mapMenuOpen ? (
+              <FirstImport onDismiss={dismissHint} onStart={() => setAddOpen('favorites')} />
+            ) : !province && !city && !mapDirty ? (
               <p className="map-hint glass">
                 <Compass size={13} /> 拖动缩放 · 点城市看美食
                 <span className="heat-scale"><em>少</em><i /><em>多</em></span>
@@ -1854,6 +1911,8 @@ export default function App() {
         ) : (
           <div key={page} className="page-enter">
             <CollectionPage
+              onDismissHint={hintDismissed ? null : dismissHint}
+              key={collectionRevision}
               page={page}
               records={
                 page === 'recipe'
@@ -1897,13 +1956,13 @@ export default function App() {
             key={selected.id}
             record={selected}
             onClose={() => setSelected(null)}
-            onRelocate={() => { setLocating(selected); setSelected(null); }}
+            onRelocate={DEMO_MODE ? null : () => { setLocating(selected); setSelected(null); }}
             onSaveAmapPoi={dbOnline && !DEMO_MODE ? saveAmapPoi : null}
-            onAnalyzeRecipe={analyzeRecipe}
+            onAnalyzeRecipe={DEMO_MODE && !RECIPE_STEPS[selected.id] ? null : analyzeRecipe}
             onAnalyzeContent={DEMO_MODE ? null : analyzeContent}
             onRetryClassify={DEMO_MODE ? null : retryClassify}
             onSetDestination={DEMO_MODE ? null : setRecordDestination}
-            recipeCached={Boolean(recipeCache[selected.id])}
+            recipeCached={Boolean(RECIPE_STEPS[selected.id] || recipeCache[selected.id])}
             cachedRecipe={recipeCache[selected.id] || null}
           />
         ) : null}
@@ -1911,9 +1970,16 @@ export default function App() {
       <AnimatePresence>
         {addOpen ? (
           <AddLinkModal
-            initialMode={addOpen === 'favorites' ? 'favorites' : 'batch'}
+            initialMode="favorites"
+            onBusy={(value) => { importBusy.current = value; }}
+            onView={() => {
+              setAddOpen(false);
+              setCollectionRevision((value) => value + 1);
+              changePage('saved');
+            }}
             existingIds={new Set(records.map((record) => record.id))}
-            onClose={() => setAddOpen(false)}
+            onClose={() => { setAddOpen(false); if (dbOnline) refreshFromDb(); }}
+            onImported={showImported}
             onAdd={addRecord}
             onBatchDone={async (summary) => {
               await refreshFromDb();
